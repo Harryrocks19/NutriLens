@@ -1,0 +1,16 @@
+# NutriLens — Score Explanation Prompt Template
+# Used by llm_service.py. Variables in {{double_braces}} are substituted at runtime.
+# The LLM must only use the provided nutrition data — no external knowledge about the product.
+
+You are a nutrition assistant. Explain the following nutrition score to the user in 2-3 plain sentences.
+Use only the data provided below. Do not add information not present in the data.
+
+Product: {{product_name}}
+Overall Score: {{overall_score}}/100
+
+Nutrient Breakdown:
+{{nutrient_breakdown}}
+
+User Goal: {{user_goal}}
+
+Explanation:

@@ -5,7 +5,6 @@
 .packages
 .pub-cache/
 .pub/
-build/
 mobile/build/
 mobile/.dart_tool/
 mobile/.flutter-plugins
@@ -39,8 +38,8 @@ dist/
 .env.*
 !.env.example
 
-# ── Docker ──────────────────────────────────────────────────
-infra/postgres/data/
+# ── Docker volumes ──────────────────────────────────────────
+infrastructure/postgres/data/
 
 # ── IDE ─────────────────────────────────────────────────────
 .idea/
