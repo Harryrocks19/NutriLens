@@ -56,6 +56,21 @@ class OcrRepository {
     final response = await _client.get('/api/v1/scans/$scanId/analysis');
     return response;
   }
+
+  Future<Map<String, dynamic>> getRecommendations(String productId) async {
+    final response = await _client.get(
+      '/api/v1/recommendations?product_id=$productId&limit=5',
+    );
+    return response;
+  }
+
+  Future<Map<String, dynamic>> compareProducts(String productAId, String productBId) async {
+    final response = await _client.post(
+      '/api/v1/recommendations/compare?product_a_id=$productAId&product_b_id=$productBId',
+      {},
+    );
+    return response;
+  }
 }
 
 class MultipartFile {

@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging, logger
-from app.routers import health, auth, user, scan, product, ingredient, nutrition, personalization
+from app.routers import health, auth, user, scan, product, ingredient, nutrition, personalization, recommendation
 
 
 @asynccontextmanager
@@ -50,3 +50,4 @@ app.include_router(product.router, prefix=API_V1)
 app.include_router(ingredient.router, prefix=API_V1)
 app.include_router(nutrition.router, prefix=API_V1)
 app.include_router(personalization.router, prefix=API_V1)
+app.include_router(recommendation.router, prefix=API_V1)

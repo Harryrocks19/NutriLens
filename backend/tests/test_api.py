@@ -833,7 +833,7 @@ def test_delete_account_cascade(client):
 
 def test_score_scan_with_product(client, auth_headers, admin_headers):
     """Score a scan linked to a product with ingredients and nutrition."""
-    from app.models.product import Product
+    from app.models.product import Product, ProductCategory
     from app.models.ingredient import Ingredient, ProductIngredient
     from app.models.nutrition import NutritionFacts
 
@@ -1007,3 +1007,161 @@ def test_personalize_scan_not_found(client, auth_headers):
     """Personalize on non-existent scan should fail."""
     res = client.post("/api/v1/scans/nonexistent-id/personalize", headers=auth_headers)
     assert res.status_code == 404
+
+
+# ── Phase 13: Recommendation Engine ──────────────────────────
+
+def test_get_recommendations(client, auth_headers):
+    """GET /recommendations returns ranked alternatives."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.models.product import Product, ProductCategory
+    from app.models.ingredient import Ingredient, ProductIngredient
+    from app.models.nutrition import NutritionFacts
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        cat = ProductCategory(name="Test Category", slug="test-category")
+        db.add(cat)
+        db.flush()
+
+        products = []
+        for i in range(5):
+            p = Product(
+                barcode=f"9999999999{i:04d}",
+                name=f"Test Product {i+1}",
+                brand="TestBrand",
+                category_id=cat.id,
+                market="IN",
+                status="active",
+            )
+            db.add(p)
+            db.flush()
+            products.append(p)
+
+            ing = Ingredient(canonical_name=f"Ingredient {i+1}", type="natural", function="base")
+            db.add(ing)
+            db.flush()
+            db.add(ProductIngredient(product_id=p.id, ingredient_id=ing.id, raw_text=f"Ingredient {i+1}", position=1, confidence=1.0))
+
+            db.add(NutritionFacts(
+                product_id=p.id,
+                energy_kcal=300 + i * 50,
+                total_fat_g=10 + i * 2,
+                saturated_fat_g=3 + i,
+                sugar_g=10 + i * 5,
+                protein_g=5 + i,
+                sodium_mg=200 + i * 100,
+                dietary_fibre_g=2 + i,
+            ))
+        db.commit()
+
+        source_product_id = str(products[0].id)
+    finally:
+        db.close()
+
+    res = client.get(f"/api/v1/recommendations?product_id={source_product_id}&limit=3", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert "recommendations" in data
+    assert "methodology_version_id" in data
+    assert len(data["recommendations"]) <= 3
+    rec_ids = [r["product_id"] for r in data["recommendations"]]
+    assert source_product_id not in rec_ids
+
+
+def test_get_recommendations_invalid_product(client, auth_headers):
+    """Recommendations for non-existent product should fail."""
+    res = client.get("/api/v1/recommendations?product_id=nonexistent-id", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_compare_products(client, auth_headers):
+    """POST /recommendations/compare compares two products."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.models.product import Product, ProductCategory
+    from app.models.ingredient import Ingredient, ProductIngredient
+    from app.models.nutrition import NutritionFacts
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        cat = db.query(ProductCategory).filter(ProductCategory.slug == "compare-category").first()
+        if not cat:
+            cat = ProductCategory(name="Compare Category", slug="compare-category")
+            db.add(cat)
+            db.flush()
+
+        p1 = db.query(Product).filter(Product.barcode == "8888888888881").first()
+        if not p1:
+            p1 = Product(barcode="8888888888881", name="Product A", brand="BrandA", category_id=cat.id, market="IN", status="active")
+            db.add(p1)
+            db.flush()
+        p2 = db.query(Product).filter(Product.barcode == "8888888888882").first()
+        if not p2:
+            p2 = Product(barcode="8888888888882", name="Product B", brand="BrandB", category_id=cat.id, market="IN", status="active")
+            db.add(p2)
+            db.flush()
+
+        ing1 = db.query(Ingredient).filter(Ingredient.canonical_name == "Sugar").first()
+        if not ing1:
+            ing1 = Ingredient(canonical_name="Sugar", type="natural", function="sweetener")
+            db.add(ing1)
+            db.flush()
+        ing2 = db.query(Ingredient).filter(Ingredient.canonical_name == "Salt").first()
+        if not ing2:
+            ing2 = Ingredient(canonical_name="Salt", type="natural", function="preservative")
+            db.add(ing2)
+            db.flush()
+
+        existing_pi1 = db.query(ProductIngredient).filter(ProductIngredient.product_id == p1.id, ProductIngredient.ingredient_id == ing1.id).first()
+        if not existing_pi1:
+            db.add(ProductIngredient(product_id=p1.id, ingredient_id=ing1.id, raw_text="Sugar", position=1, confidence=1.0))
+        existing_pi2 = db.query(ProductIngredient).filter(ProductIngredient.product_id == p2.id, ProductIngredient.ingredient_id == ing2.id).first()
+        if not existing_pi2:
+            db.add(ProductIngredient(product_id=p2.id, ingredient_id=ing2.id, raw_text="Salt", position=1, confidence=1.0))
+
+        existing_nf1 = db.query(NutritionFacts).filter(NutritionFacts.product_id == p1.id).first()
+        if not existing_nf1:
+            db.add(NutritionFacts(product_id=p1.id, energy_kcal=400, total_fat_g=15, saturated_fat_g=5, sugar_g=20, protein_g=5, sodium_mg=400))
+        existing_nf2 = db.query(NutritionFacts).filter(NutritionFacts.product_id == p2.id).first()
+        if not existing_nf2:
+            db.add(NutritionFacts(product_id=p2.id, energy_kcal=200, total_fat_g=5, saturated_fat_g=1, sugar_g=5, protein_g=10, sodium_mg=100))
+        db.commit()
+
+        p1_id = str(p1.id)
+        p2_id = str(p2.id)
+    finally:
+        db.close()
+
+    res = client.post(f"/api/v1/recommendations/compare?product_a_id={p1_id}&product_b_id={p2_id}", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert "product_a" in data
+    assert "product_b" in data
+    assert "winner" in data
+    assert "nutrition_diff" in data
+
+
+def test_compare_same_product(client, auth_headers):
+    """Comparing a product with itself should fail."""
+    res = client.post("/api/v1/recommendations/compare?product_a_id=same-id&product_b_id=same-id", headers=auth_headers)
+    assert res.status_code in (400, 404, 422)
+
+
+def test_get_comparison_history(client, auth_headers):
+    """GET /recommendations/history returns user's comparisons."""
+    res = client.get("/api/v1/recommendations/history", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert isinstance(data, list)

@@ -13,6 +13,8 @@ import '../../features/scan/product_detail_screen.dart';
 import '../../features/history/history_screen.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../features/results/ocr_review_screen.dart';
+import '../../features/results/alternatives_screen.dart';
+import '../../features/results/compare_screen.dart';
 import '../../features/results/ingredient_analysis_screen.dart';
 import '../../features/results/ingredient_detail_screen.dart';
 import '../../features/results/result_screen.dart';
@@ -34,6 +36,8 @@ class Routes {
   static const ingredientAnalysis = '/ingredient-analysis';
   static const result = '/result';
   static const why = '/why';
+  static const alternatives = '/alternatives';
+  static const compare = '/compare';
   static const history = '/history';
   static const profile = '/profile';
 }
@@ -146,6 +150,21 @@ final routerProvider = Provider<GoRouter>((ref) {
             }
           }
           return WhyScreen(reasons: reasons);
+        },
+      ),
+      GoRoute(
+        path: Routes.alternatives,
+        builder: (context, state) {
+          final sourceProductId = state.uri.queryParameters['sourceProductId'] ?? '';
+          return AlternativesScreen(sourceProductId: sourceProductId);
+        },
+      ),
+      GoRoute(
+        path: Routes.compare,
+        builder: (context, state) {
+          final productAId = state.uri.queryParameters['productAId'] ?? '';
+          final productBId = state.uri.queryParameters['productBId'] ?? '';
+          return CompareScreen(productAId: productAId, productBId: productBId);
         },
       ),
       ShellRoute(
