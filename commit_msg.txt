@@ -1,13 +1,22 @@
-Phase 7 complete: Barcode & product system
+feat: Phase 9 - Ingredient Intelligence
 
 Backend:
-- Barcode validation (EAN-13, EAN-8, UPC-A with check digit verification)
-- GET /products/{id}/sources — product provenance endpoint
-- POST /products — barcode uniqueness enforcement (rejects duplicates)
-- Expanded seed data: 6 Indian products across all 6 categories with nutrition, ingredients, and sources
-- Expanded ingredients: 30 total with INS codes and explanations
+- Add IngredientService with IngredientNormalizerService for OCR ingredient normalization
+- Add GET /ingredients/{id} - ingredient detail with evidence and aliases
+- Add GET /ingredients/search - search by name/alias
+- Add POST /scans/{id}/normalize-ingredients - normalize scan OCR ingredients
+- Expand seed data: 30+ Indian food additives (total 50 ingredients with INS codes)
+- Add ingredient router registration in main.py
+
+Flutter:
+- Add Ingredient model with aliases, evidence, normalized ingredient support
+- Add IngredientCard widget with color coding (natural=green, additive=amber, flagged=red)
+- Add IngredientAnalysisScreen - shows normalized ingredients for a scan
+- Add IngredientDetailScreen - full ingredient detail with evidence
+- Add ingredient routes to GoRouter (/ingredient-detail, /ingredient-analysis)
+- Add searchIngredients, getIngredient, normalizeScanIngredients to OcrRepository
 
 Tests:
-- 40 pytest tests all passing (barcode validation, product CRUD, admin enforcement, sources, delete/cascade)
-- Flutter: barcode scanner widget test already exists
-- flutter analyze: 0 issues
+- Add pytest tests for ingredient search, get by id, not found, normalize scan ingredients
+- All 49 backend tests pass
+- Flutter analyze: 0 issues

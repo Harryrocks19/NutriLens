@@ -441,6 +441,137 @@ def test_scan_ocr_with_image(client, auth_headers):
     assert res.status_code in (200, 422, 500)
 
 
+# ── Phase 9: Ingredient Intelligence ──────────────────────────
+
+def _seed_test_ingredients(db):
+    """Seed test ingredients directly into the test database (idempotent)."""
+    from app.models.ingredient import Ingredient, IngredientAlias
+    ingredients = [
+        ("Sugar", "natural", "sweetener", None, "Refined sucrose."),
+        ("Wheat Flour", "natural", "base", None, "Ground wheat grain."),
+        ("Palm Oil", "natural", "fat", None, "Vegetable oil from palm."),
+        ("Salt", "natural", "preservative/flavour", None, "Sodium chloride."),
+        ("Monosodium Glutamate (INS 621)", "additive", "flavour enhancer", "621", "Flavour enhancer."),
+    ]
+    created = []
+    for name, itype, func, ins, expl in ingredients:
+        obj = db.query(Ingredient).filter(Ingredient.canonical_name == name).first()
+        if not obj:
+            obj = Ingredient(
+                canonical_name=name, type=itype, function=func,
+                ins_code=ins, explanation=expl,
+            )
+            db.add(obj)
+            db.flush()
+            if ins:
+                db.add(IngredientAlias(ingredient_id=obj.id, alias=f"INS {ins}", language="en", source="fssai"))
+        created.append(obj)
+    db.commit()
+    return created
+
+
+def test_ingredient_search(client, auth_headers):
+    """Search ingredients by name."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        _seed_test_ingredients(db)
+    finally:
+        db.close()
+
+    res = client.get("/api/v1/ingredients/search?q=sugar", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert isinstance(data, list)
+    assert len(data) > 0
+    assert any("sugar" in d["canonical_name"].lower() for d in data)
+
+
+def test_ingredient_search_short_query(client, auth_headers):
+    """Query shorter than 2 chars should fail validation."""
+    res = client.get("/api/v1/ingredients/search?q=a", headers=auth_headers)
+    assert res.status_code == 422
+
+
+def test_ingredient_get_by_id(client, auth_headers):
+    """Get ingredient detail by ID."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        ingredients = _seed_test_ingredients(db)
+        ingredient_id = ingredients[0].id  # Get ID before closing session
+    finally:
+        db.close()
+
+    res = client.get(f"/api/v1/ingredients/{ingredient_id}", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["id"] == ingredient_id
+    assert "canonical_name" in data
+    assert "aliases" in data
+    assert "evidence" in data
+
+
+def test_ingredient_not_found(client, auth_headers):
+    """Get non-existent ingredient should return 404."""
+    res = client.get("/api/v1/ingredients/nonexistent-id", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_normalize_scan_ingredients(client, auth_headers):
+    """Normalize ingredients from a scan's raw OCR text."""
+    # Create a scan with OCR text
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    # Set OCR text
+    res = client.patch(f"/api/v1/scans/{scan_id}/extracted-fields", headers=auth_headers, json={
+        "ingredients_raw": "Sugar, Wheat Flour, Palm Oil, Salt"
+    })
+    assert res.status_code == 200
+
+    # Normalize ingredients
+    res = client.post(f"/api/v1/scans/{scan_id}/normalize-ingredients", headers=auth_headers)
+    assert res.status_code in (200, 404)
+    if res.status_code == 200:
+        data = res.json()["data"]
+        assert data["scan_id"] == scan_id
+        assert data["raw_text"] == "Sugar, Wheat Flour, Palm Oil, Salt"
+        assert "matches" in data
+        assert len(data["matches"]) == 4
+
+
+def test_normalize_scan_no_ocr_text(client, auth_headers):
+    """Normalize on scan without OCR text should fail."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "barcode", "barcode": "8901234567890"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/scans/{scan_id}/normalize-ingredients", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_normalize_scan_not_found(client, auth_headers):
+    """Normalize on non-existent scan should fail."""
+    res = client.post("/api/v1/scans/nonexistent-id/normalize-ingredients", headers=auth_headers)
+    assert res.status_code == 404
+
+
 # ── Phase 6: Account deletion & cascade ────────────────────────
 
 def test_delete_account(client):

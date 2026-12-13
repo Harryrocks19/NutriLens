@@ -13,6 +13,8 @@ import '../../features/scan/product_detail_screen.dart';
 import '../../features/history/history_screen.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../features/results/ocr_review_screen.dart';
+import '../../features/results/ingredient_analysis_screen.dart';
+import '../../features/results/ingredient_detail_screen.dart';
 import '../../shared/widgets/app_shell.dart';
 
 class Routes {
@@ -26,6 +28,8 @@ class Routes {
   static const scan = '/scan';
   static const productDetail = '/product';
   static const ocrReview = '/ocr-review';
+  static const ingredientDetail = '/ingredient-detail';
+  static const ingredientAnalysis = '/ingredient-analysis';
   static const history = '/history';
   static const profile = '/profile';
 }
@@ -98,6 +102,20 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final scanId = state.uri.queryParameters['scanId'] ?? '';
           return OcrReviewScreen(scanId: scanId);
+        },
+      ),
+      GoRoute(
+        path: Routes.ingredientDetail,
+        builder: (context, state) {
+          final ingredientId = state.uri.queryParameters['id'] ?? '';
+          return IngredientDetailScreen(ingredientId: ingredientId);
+        },
+      ),
+      GoRoute(
+        path: Routes.ingredientAnalysis,
+        builder: (context, state) {
+          final scanId = state.uri.queryParameters['scanId'] ?? '';
+          return IngredientAnalysisScreen(scanId: scanId);
         },
       ),
       ShellRoute(

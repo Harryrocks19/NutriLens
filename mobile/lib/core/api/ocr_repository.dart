@@ -31,6 +31,21 @@ class OcrRepository {
     final response = await _client.patch('/api/v1/scans/$scanId/extracted-fields', fields);
     return response;
   }
+
+  Future<List<Map<String, dynamic>>> searchIngredients(String query) async {
+    final response = await _client.get('/api/v1/ingredients/search?q=$query');
+    return List<Map<String, dynamic>>.from(response as List<dynamic>);
+  }
+
+  Future<Map<String, dynamic>> getIngredient(String ingredientId) async {
+    final response = await _client.get('/api/v1/ingredients/$ingredientId');
+    return response;
+  }
+
+  Future<Map<String, dynamic>> normalizeScanIngredients(String scanId) async {
+    final response = await _client.post('/api/v1/scans/$scanId/normalize-ingredients', {});
+    return response;
+  }
 }
 
 class MultipartFile {

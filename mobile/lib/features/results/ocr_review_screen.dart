@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/api/providers.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/utils/router.dart';
 
 class OcrReviewScreen extends ConsumerStatefulWidget {
   final String scanId;
@@ -83,7 +82,7 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
         'nutrition_raw': _ocrData?['ocr_nutrition_raw'],
       });
       if (!mounted) return;
-      context.go(Routes.productDetail);
+      context.go('/ingredient-analysis?scanId=${widget.scanId}');
     } catch (e) {
       setState(() {
         _loading = false;
