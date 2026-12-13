@@ -5,8 +5,11 @@ import '../api/providers.dart';
 import '../../features/auth/splash_screen.dart';
 import '../../features/auth/onboarding_screen.dart';
 import '../../features/auth/profile_setup_screen.dart';
+import '../../features/auth/login_screen.dart';
+import '../../features/auth/register_screen.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/scan/scan_screen.dart';
+import '../../features/scan/product_detail_screen.dart';
 import '../../features/history/history_screen.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../shared/widgets/app_shell.dart';
@@ -15,15 +18,19 @@ class Routes {
   Routes._();
   static const splash = '/';
   static const onboarding = '/onboarding';
+  static const login = '/login';
+  static const register = '/register';
   static const profileSetup = '/profile-setup';
   static const home = '/home';
   static const scan = '/scan';
+  static const productDetail = '/product';
   static const history = '/history';
   static const profile = '/profile';
 }
 
 final routerProvider = Provider<GoRouter>((ref) {
   final onboardingDone = ref.watch(onboardingDoneProvider);
+  final isLoggedIn = ref.watch(isLoggedInProvider);
   final profileDone = ref.watch(profileSetupDoneProvider);
 
   return GoRouter(
@@ -31,9 +38,32 @@ final routerProvider = Provider<GoRouter>((ref) {
     debugLogDiagnostics: false,
     redirect: (context, state) {
       final loc = state.matchedLocation;
+
+      // Always allow splash through
       if (loc == Routes.splash) return null;
-      if (!onboardingDone && loc != Routes.onboarding) return Routes.onboarding;
-      if (!profileDone && loc != Routes.profileSetup) return Routes.profileSetup;
+
+      // Onboarding must come first
+      if (!onboardingDone) {
+        if (loc == Routes.onboarding) return null;
+        return Routes.onboarding;
+      }
+
+      // After onboarding, must be logged in
+      final publicRoutes = [Routes.login, Routes.register];
+      if (!isLoggedIn) {
+        if (publicRoutes.contains(loc)) return null;
+        return Routes.login;
+      }
+
+      // Logged in but profile not set up
+      if (!profileDone) {
+        if (loc == Routes.profileSetup) return null;
+        return Routes.profileSetup;
+      }
+
+      // Logged-in users should not see auth screens
+      if (publicRoutes.contains(loc)) return Routes.home;
+
       return null;
     },
     routes: [
@@ -46,8 +76,20 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const OnboardingScreen(),
       ),
       GoRoute(
+        path: Routes.login,
+        builder: (context, state) => const LoginScreen(),
+      ),
+      GoRoute(
+        path: Routes.register,
+        builder: (context, state) => const RegisterScreen(),
+      ),
+      GoRoute(
         path: Routes.profileSetup,
         builder: (context, state) => const ProfileSetupScreen(),
+      ),
+      GoRoute(
+        path: Routes.productDetail,
+        builder: (context, state) => const ProductDetailScreen(),
       ),
       ShellRoute(
         builder: (context, state, child) => AppShell(child: child),

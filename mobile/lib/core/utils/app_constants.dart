@@ -8,7 +8,10 @@ class AppConstants {
   static const keyOnboardingDone = 'onboarding_done';
   static const keyProfileSetupDone = 'profile_setup_done';
   static const keyAuthToken = 'auth_token';
+  static const keyRefreshToken = 'refresh_token';
+  static const keyDisplayName = 'display_name';
+  static const keyUserEmail = 'user_email';
 
   // API
-  static const apiBaseUrl = 'http://10.0.2.2:8000'; // Android emulator → host
+  static const apiBaseUrl = 'http://10.0.2.2:8001'; // Android emulator → host
 }

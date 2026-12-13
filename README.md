@@ -10,7 +10,7 @@ An Android application that scans food product labels using OCR, scores their nu
 |-------|-----------|
 | Mobile | Flutter 3.41.7 / Dart 3.11.5 (Android only) |
 | Backend | Python 3.12 / FastAPI / Uvicorn |
-| Database | PostgreSQL 18 / SQLAlchemy 2 / Alembic |
+| Database | PostgreSQL 17 / SQLAlchemy 2 / Alembic |
 | AI / LLM | Ollama (llama3.2:3b) |
 | OCR | Tesseract via pytesseract |
 | Infrastructure | Docker / Docker Compose |

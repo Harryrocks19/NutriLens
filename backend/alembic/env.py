@@ -4,7 +4,8 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 from alembic import context
 
-from app.core.database import Base  # noqa: F401 — imports all models via metadata
+from app.core.database import Base  # noqa: F401
+import app.models  # noqa: F401 — registers all models with Base.metadata
 from app.core.config import settings
 
 # this is the Alembic Config object, which provides

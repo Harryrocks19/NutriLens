@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 import '../../core/api/providers.dart';
 import '../../core/models/user_profile.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/utils/app_constants.dart';
 import '../../core/utils/router.dart';
 
 class ProfileSetupScreen extends ConsumerStatefulWidget {
@@ -38,8 +37,7 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
   };
 
   Future<void> _skip() async {
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setBool(AppConstants.keyProfileSetupDone, true);
+    await ref.read(userProfileProvider.notifier).saveLocal(const UserProfile());
     if (mounted) context.go(Routes.home);
   }
 
@@ -50,9 +48,7 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
       healthGoals: _goals.toList(),
       avoidIngredients: _avoidList,
     );
-    ref.read(userProfileProvider.notifier).update(profile);
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setBool(AppConstants.keyProfileSetupDone, true);
+    await ref.read(userProfileProvider.notifier).saveAndSync(profile);
     if (mounted) context.go(Routes.home);
   }
 

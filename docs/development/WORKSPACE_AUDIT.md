@@ -1,346 +1,277 @@
-# NutriLens — Workspace Audit
-**Date:** 2025-08-01  
-**Auditor:** Amazon Q (Lead Engineer — Phase 0)  
-**Status:** Pre-development. No application code exists yet.
+# NutriLens — Phase 1: Workspace Audit
+
+**Date:** 2026-10-07
+**Phase:** 1 of 22 — Workspace Audit
+**Status:** ✅ Complete
+**Mode of work:** Read-only inspection + verification. Two real bugs found during verification were fixed (see §7). No feature work was started.
 
 ---
 
-## 1. Documentation Discovered
+## 1. What Phase 1 required
 
-All specification documents are PDF/DOCX files located at the workspace root.
+Phase 1 is an **audit**, not a build step. The goal is to understand exactly what already exists in the workspace before writing new code. Specifically:
 
-| File | Document |
-|------|----------|
-| `NutriLens_Project_Blueprint_v1.pdf` | Project Blueprint |
-| `NutriLens_Detailed_PRD_v1.0.pdf` | Product Requirements Document (PRD) |
-| `NutriLens_UI_UX_Design_Specification_v1.0.pdf` | UI/UX Design Specification |
-| `NutriLens_System_Architecture_AI_Specification_v1.0.pdf` | System Architecture & AI Specification |
-| `NutriLens_Database_Data_Model_Specification_v1.0.pdf` | Database & Data Model Specification |
-| `NutriLens_API_Specification_v1.0.pdf` | API Specification |
-| `NutriLens_AI_ML_Scoring_Specification_v1.0.pdf` | AI/ML & Scoring Specification |
-| `NutriLens_Dataset_Data_Sources_Research_Plan_v1.0.pdf` | Dataset & Data Sources Research Plan |
-| `RoadMap.docx` | Development Roadmap |
+- Find and read every planning/specification document.
+- Inventory the development environment (tools, versions, services).
+- Determine the **real** state of any existing code — not what the reports claim, but what actually runs.
+- Run the existing tests and imports to confirm the code works.
+- Fix any bugs discovered **before** declaring the phase complete.
+- Record findings so the student can understand the project.
 
-All 9 documents are present. No documents are missing from the expected specification set.
+> **Important:** The workspace already contained two earlier development reports (`PHASE_1_REPORT.md`, `PHASE_2_REPORT.md`) and a `PROGRESS_REPORT.md`. They disagreed with each other about phase numbering and contained at least one claim (tests passing) that was **no longer true**. This audit verifies reality instead of trusting those documents. See §10.
 
 ---
 
-## 2. Current Workspace Structure
+## 2. Specification documents inventory
+
+All 9 planning documents are present in `docs/specs/`.
+
+| Document | Format | Readable by editor tool? |
+|----------|--------|--------------------------|
+| `NutriLens_Project_Blueprint_v1.pdf` | PDF | ⚠️ No (see note) |
+| `NutriLens_Detailed_PRD_v1.0.pdf` | PDF | ✅ Yes |
+| `NutriLens_UI_UX_Design_Specification_v1.0.pdf` | PDF | ⚠️ No |
+| `NutriLens_System_Architecture_AI_Specification_v1.0.pdf` | PDF | ⚠️ No |
+| `NutriLens_Database_Data_Model_Specification_v1.0.pdf` | PDF | ✅ Yes |
+| `NutriLens_API_Specification_v1.0.pdf` | PDF | ⚠️ No |
+| `NutriLens_AI_ML_Scoring_Specification_v1.0.pdf` | PDF | ⚠️ No |
+| `NutriLens_Dataset_Data_Sources_Research_Plan_v1.0.pdf` | PDF | ⚠️ No |
+| `RoadMap.docx` | DOCX | ✅ Yes |
+
+**Note on "⚠️ No":** these PDFs are **not corrupt**. A strict PDF parser (used by the editor) rejects them with `bad XRef entry`, but the open-source tool `pdftotext` (poppler) reads all of them perfectly. To make every specification readable by tooling in future phases, plain-text copies have been generated into **`docs/specs/_extracted/`** (see Decision 11 in `DECISIONS.md`).
+
+**Duplicate copies:** the same 7 PDFs also exist loose at the repository root. They are staged in git as "new" additions but duplicate `docs/specs/`. This is untidy and should be resolved (keep `docs/specs/`, remove the root copies) — recommended for Phase 2.
+
+---
+
+## 3. Environment inventory (verified)
+
+| Tool | Version found | Notes |
+|------|---------------|-------|
+| Flutter | 3.41.7 (stable) | ✅ Works |
+| Dart | 3.11.5 | ✅ Bundled with Flutter |
+| Python (system) | 3.13.5 | Used to run helper scripts |
+| Python (backend venv) | 3.12.10 | ✅ `backend/.venv` — matches spec; use this one |
+| Docker | 29.4.0 | ✅ Running |
+| Docker Compose | v5.1.1 | ✅ |
+| Git | 2.55.0.windows.1 | ✅ Repo initialised, branch `master` |
+| pdftotext (poppler) | present (`/ucrt64/bin`) | ✅ Used to read the PDFs |
+| PostgreSQL | 17 (in Docker) | ✅ Healthy |
+
+The backend virtual environment (`backend/.venv`) targets **Python 3.12**, which matches the specification. The system-wide Python is 3.13.5 — do not use it for backend work; always use the venv.
+
+---
+
+## 4. Actual repository state
+
+### 4.1 Git history (5 commits)
 
 ```
-NutriLens/
-├── NutriLens_AI_ML_Scoring_Specification_v1.0.pdf
-├── NutriLens_API_Specification_v1.0.pdf
-├── NutriLens_Database_Data_Model_Specification_v1.0.pdf
-├── NutriLens_Dataset_Data_Sources_Research_Plan_v1.0.pdf
-├── NutriLens_Detailed_PRD_v1.0.pdf
-├── NutriLens_Project_Blueprint_v1.pdf
-├── NutriLens_System_Architecture_AI_Specification_v1.0.pdf
-├── NutriLens_UI_UX_Design_Specification_v1.0.pdf
-├── RoadMap.docx
-└── docs/
-    └── development/
-        └── WORKSPACE_AUDIT.md   ← this file
+75fa419 docs: add Phase 2 report
+56da244 feat: Phase 2 — Flutter Android foundation, Material 3 theme, navigation, all screens
+2bb9044 docs: add Phase 1 report
+932b9df feat: Phase 1 — monorepo foundation, Flutter scaffold, FastAPI skeleton, Docker Compose, Alembic
+c9b3a94 chore: initial commit — specs, audit, and gitignore
 ```
 
-No application code, configuration files, Flutter project, Python project, Docker files, or Git repository exists yet.
+### 4.2 Large body of UNCOMMITTED work
+
+This is the most important finding. A significant amount of code exists **only in the working tree** and has **never been committed**:
+
+- **Backend (uncommitted):** `models/analysis.py`, `models/ingredient.py`, `models/nutrition.py`, `models/preferences.py`, `models/product.py`, `models/user_goals.py`, `models/base.py`, plus edits to `user.py`, `scan.py`, `__init__.py`; `repositories/` (user, scan); `routers/` (auth, health, scan, user); `services/` (auth, user, scan); `schemas/` (auth, user, scan, common); `core/` (dependencies, exceptions, logging, responses); Alembic migration `6e4f4c549048_create_full_schema_v1.py`.
+- **Mobile (uncommitted):** `core/api/api_client.dart`, `auth_repository.dart`, `user_repository.dart`; `features/auth/login_screen.dart`, `register_screen.dart`; edits to `providers.dart`, `router.dart`, `app_constants.dart`, and several screens.
+
+This work is real and functional (verified below) but it is one `git checkout` away from being lost, and it has not been reviewed against the specification as a committed milestone.
 
 ---
 
-## 3. Installed Technologies
+## 5. What works — verified by running it
 
-### Flutter / Dart
-| Tool | Version | Status |
-|------|---------|--------|
-| Flutter | 3.41.7 (stable channel) | ✅ Installed |
-| Dart SDK | 3.11.5 | ✅ Installed (bundled with Flutter) |
-| DevTools | 2.54.2 | ✅ Installed |
-| Flutter path | `C:\flutter` | ✅ |
+### 5.1 Backend application
 
-Note: A newer Flutter version is available. `flutter upgrade` can be run before Phase 1 begins.
+- `import app.models` → **OK** (all models load)
+- `from app.main import app` → **OK**, **13 routes** registered:
 
-### Android Toolchain
-| Component | Detail | Status |
-|-----------|--------|--------|
-| Android SDK | v36.1.0 at `C:\Android\sdk` | ✅ Installed |
-| Android Platform | android-36.1 | ✅ |
-| Build Tools | 36.1.0 | ✅ |
-| Android Emulator | v36.5.10.0 | ✅ Installed |
-| AVD (Pixel 6) | `~/.android/avd/Pixel_6.avd` | ✅ Configured |
-| adb | `C:\Android\sdk\platform-tools\adb.exe` | ✅ Present (not on PATH) |
-| Android Licenses | Accepted | ✅ |
-| Java (JDK) | OpenJDK 21.0.10 (Android Studio bundled) | ✅ |
+```
+GET  /api/v1/health
+POST /api/v1/auth/register
+POST /api/v1/auth/login
+GET  /api/v1/me
+GET  /api/v1/me/preferences
+PUT  /api/v1/me/preferences
+POST /api/v1/scans
+GET  /api/v1/scans
+GET  /api/v1/scans/{scan_id}
+(+ /openapi.json, /docs, /docs/oauth2-redirect, /redoc)
+```
 
-Note: `adb` and `emulator` binaries exist but `C:\Android\sdk\platform-tools` and `C:\Android\sdk\emulator` are not on the system PATH. This must be fixed before running the emulator from the terminal.
+### 5.2 Live services
 
-### Python / Backend
-| Tool | Version | Status |
-|------|---------|--------|
-| Python | 3.12.10 | ✅ Installed |
-| pip | 26.1.1 | ✅ Installed |
-| FastAPI | Not installed yet | ⚠️ Needs install |
-| SQLAlchemy | Not installed yet | ⚠️ Needs install |
-| Alembic | Not installed yet | ⚠️ Needs install |
-| Uvicorn | Not installed yet | ⚠️ Needs install |
+- `nutrilens_backend` — **Up**, `0.0.0.0:8001 -> 8000`
+- `nutrilens_db` — **Up (healthy)**, `postgres:17-alpine`, `0.0.0.0:5433 -> 5432`
+- `GET http://localhost:8001/api/v1/health` → `{"data":{"status":"ok","version":"0.1.0","database":"ok"}, ...}`
+- Database contains **26 application tables** + `alembic_version` (matches the Database Specification entity map exactly).
 
-### Database
-| Tool | Version | Status |
-|------|---------|--------|
-| PostgreSQL | 18 at `C:\Program Files\PostgreSQL\18` | ✅ Installed |
-| psql CLI | `C:\Program Files\PostgreSQL\18\bin\psql.exe` | ✅ Present (not on PATH) |
+### 5.3 Authentication flow (tested end-to-end with curl)
 
-Note: PostgreSQL 18 binary directory is not on the system PATH. Must be added before CLI use.
+| Request | Result |
+|---------|--------|
+| `POST /auth/register` (new user) | ✅ 200, returns `access_token` |
+| `POST /auth/login` (correct password) | ✅ 200, returns `access_token` |
+| `GET /me` (valid token) | ✅ 200, returns `{id, email, is_active}` |
+| `GET /me/preferences` (valid token) | ✅ 200, returns defaults |
+| `GET /me` (no token) | ✅ 401 `AUTH_REQUIRED` |
+| `POST /auth/login` (wrong password) | ✅ 401 `AUTH_INVALID` |
 
-### Docker
-| Tool | Version | Status |
-|------|---------|--------|
-| Docker | 29.4.0 | ✅ Installed |
-| Docker Compose | v5.1.1 | ✅ Installed |
+Responses use the standard envelope `{data, request_id, timestamp}` from the API Specification. **One inconsistency found** — see §8.
 
-### Version Control
-| Tool | Version | Status |
-|------|---------|--------|
-| Git | 2.55.0.windows.1 | ✅ Installed |
+### 5.4 Flutter application
 
-Note: No Git repository has been initialised in the workspace yet (`git init` not run).
-
-### AI / LLM
-| Tool | Version | Status |
-|------|---------|--------|
-| Ollama | 0.32.6 | ✅ Installed |
-| llama3.2:3b | 2.0 GB (pulled 13 hours ago) | ✅ Model available |
-
-### Missing / Not Applicable
-| Tool | Status | Notes |
-|------|--------|-------|
-| Visual Studio (C++ workload) | ❌ Not installed | Only needed for Windows desktop target — not required for Android |
-| Android system images (SDK folder) | ⚠️ Not in `C:\Android\sdk\system-images` | AVD exists; image may be stored elsewhere or embedded in AVD |
-| Python virtual environment | ❌ Not created | Must be created in Phase 1 |
-| PostgreSQL on PATH | ❌ Not on PATH | Binary exists; PATH entry needed |
-| adb / emulator on PATH | ❌ Not on PATH | Binaries exist; PATH entries needed |
+- `flutter analyze` → **No issues found**
+- `flutter test` → **5/5 passed** (after fixing the bug in §7.1)
 
 ---
 
-## 4. Missing Dependencies
+## 6. Architecture vs specification — gap summary
 
-### Must Fix Before Phase 1 Starts
-1. **Add to system PATH:**
-   - `C:\Android\sdk\platform-tools` (for `adb`)
-   - `C:\Android\sdk\emulator` (for `emulator`)
-   - `C:\Program Files\PostgreSQL\18\bin` (for `psql`, `pg_dump`)
+| Spec requirement | Current state |
+|------------------|---------------|
+| 26 database tables per DB spec | ✅ Present in live DB |
+| FastAPI backend + health endpoint | ✅ Running |
+| Auth (register/login), user, preferences | ✅ Implemented and tested |
+| Scan create/list/get | ✅ Routes exist (not yet exercised end-to-end) |
+| Barcode / product endpoints | ❌ Not built (Phase 7) |
+| Camera / OCR | ❌ Not built (Phase 8) |
+| Ingredient intelligence | ❌ Only DB tables exist (Phase 9) |
+| Nutrition engine | ❌ (Phase 10) |
+| Personalization | ❌ (Phase 11) |
+| Analysis & scoring | ❌ (Phase 12) |
+| Recommendations / comparison | ❌ (Phase 13/15) |
+| Grounded LLM explanation | ❌ Prompt template only (Phase 14) |
+| Scan history UI | ❌ Placeholder screen (Phase 16) |
+| Backend automated tests | ❌ **None exist** |
 
-2. **Initialise Git repository:**
-   ```
-   git init
-   git add .
-   git commit -m "chore: initial commit — specs and audit"
-   ```
-
-3. **Create Python virtual environment and install backend dependencies:**
-   ```
-   python -m venv backend/.venv
-   pip install fastapi uvicorn sqlalchemy alembic psycopg2-binary python-multipart pillow pytesseract
-   ```
-
-4. **Verify AVD system image** — confirm Pixel 6 AVD boots correctly in Android Studio or via `emulator -avd Pixel_6`.
-
-### Nice to Have Before Phase 1
-- `flutter upgrade` to latest stable
-- Pull a larger Ollama model if grounded LLM explanations require more capability than llama3.2:3b (e.g. `llama3.1:8b`)
-- Install `pgAdmin` or `DBeaver` for database inspection during development
+All "not built" items are expected — they belong to later phases.
 
 ---
 
-## 5. Existing Code
+## 7. Problems found and FIXED during this audit
 
-**None.** The workspace contains only specification documents. There is no:
-- Flutter/Dart project
-- Python/FastAPI project
-- Docker Compose file
-- `.gitignore`
-- `pubspec.yaml`
-- `requirements.txt`
-- Any source file of any kind
+### 7.1 Flutter widget test failing (real regression)
 
-Everything must be built from scratch.
+- **Symptom:** `flutter test` → 3 passed, **1 failed**. The report claimed 4/4 passing, which was stale.
+- **Root cause:** A new authentication guard was added to `router.dart` (uncommitted). With only `onboarding_done` and `profile_setup_done` set, the router now redirects to `/login`, so the test that expected the Home screen's "Scan a Product" text found nothing.
+- **Fix:** Updated `mobile/test/widget_test.dart` so the navigation test sets an `auth_token` (reflecting the new guarded flow), and **added a new test** that asserts an unauthenticated user is redirected to login.
+- **Result:** `flutter test` → **5/5 passed**.
 
----
+### 7.2 Android launcher icons deleted (would break the build)
 
-## 6. Architecture Understanding
-
-Derived from the specification documents present in the workspace.
-
-### Application Type
-Android-only mobile application (Flutter). No iOS, no web.
-
-### High-Level Architecture
-```
-┌─────────────────────────────────────┐
-│         Android Device              │
-│   Flutter App (Dart)                │
-│   - Camera / Gallery input          │
-│   - OCR trigger                     │
-│   - Nutrition display & scoring     │
-│   - User profile & history          │
-└────────────────┬────────────────────┘
-                 │ HTTPS / REST
-┌────────────────▼────────────────────┐
-│         FastAPI Backend             │
-│   (Python 3.12, Uvicorn)            │
-│   - Auth endpoints                  │
-│   - OCR processing                  │
-│   - Nutrition scoring engine        │
-│   - LLM explanation layer           │
-│   - User & history management       │
-└──────┬──────────────┬───────────────┘
-       │              │
-┌──────▼──────┐  ┌────▼──────────────┐
-│ PostgreSQL  │  │ Ollama (local LLM) │
-│ (via Docker)│  │ llama3.2:3b        │
-│ SQLAlchemy  │  │ Grounded explain.  │
-│ Alembic     │  └────────────────────┘
-└─────────────┘
-```
-
-### Key Functional Modules
-1. **OCR Pipeline** — Camera/gallery → image preprocessing → OCR (Tesseract or cloud) → structured nutrition data extraction
-2. **Nutrition Scoring Engine** — Parsed nutrients scored against user profile (age, weight, goals, dietary restrictions)
-3. **LLM Explanation Layer** — Grounded prompts to Ollama; explains scores in plain language; no hallucination of nutrition facts
-4. **User Profile & History** — Persistent scan history, goal tracking, trend analysis
-5. **Auth** — JWT-based authentication
-
-### Data Flow
-```
-Image → OCR → Parsed Nutrients → Scoring Engine → Score + Breakdown
-                                                         ↓
-                                              LLM Explanation (grounded)
-                                                         ↓
-                                              Response to Flutter App
-```
+- **Symptom:** All five `mipmap-*/ic_launcher.png` files were deleted (staged deletions) and nothing replaced them, while `AndroidManifest.xml` still references `@mipmap/ic_launcher`.
+- **Impact:** Android resource linking would fail — the app could not be built or installed.
+- **Fix:** Restored the five default launcher icons from the last commit (`git restore`). A properly branded icon remains a task for the UI phase (Phase 17).
 
 ---
 
-## 7. Risks
+## 8. Problems found, NOT yet fixed (recorded for later phases)
 
-| Risk | Severity | Notes |
-|------|----------|-------|
-| OCR accuracy on real-world food labels | High | Labels vary in font, layout, lighting, language. Preprocessing quality is critical. |
-| llama3.2:3b capability for explanations | Medium | 3B parameter model may produce shallow explanations. May need 8B model. |
-| Nutrition database completeness | Medium | Dataset spec exists but data sourcing/licensing not yet confirmed. |
-| PATH not configured for adb/psql | Medium | Will block terminal-based development workflow until fixed. |
-| No Git history | Low | All spec work is unversioned. Should be committed immediately. |
-| PostgreSQL not in Docker yet | Low | Installed natively; Docker Compose will manage it for consistent dev/prod parity. |
-| Visual Studio missing | Low | Not needed for Android target. Only relevant if Windows desktop is ever added. |
-| Flutter upgrade pending | Low | 3.41.7 is stable and functional; upgrade is optional before Phase 1. |
+1. **No backend tests.** `backend/tests/` contains only `__init__.py` and `.gitkeep`. `pytest` collects **0 tests** (exit code 5). The Testing phase (Phase 20) must address this, but basic tests for existing auth/preferences endpoints would be valuable much sooner.
+2. **Error-envelope inconsistency.** The API Specification says errors use `{"error": {"code", "message"...}}`. The login failure correctly returns that shape, but the authentication dependency returns `{"detail": {"code": "AUTH_REQUIRED", ...}}`. The Flutter `ApiClient` reads `data['error']`, so it would not parse the `AUTH_REQUIRED` case cleanly. Align these in Phase 6/19.
+3. **Uncommitted work is at risk.** See §4.2. It should be committed (and reviewed) as a milestone.
+4. **Duplicate specification PDFs** at the repository root (see §2).
+5. **`docs/api/` and `database/migrations/` are empty placeholders** — fine for now, but note them so they are not forgotten.
+6. **`pytest-asyncio` deprecation warning** (`asyncio_default_fixture_loop_scope` unset) — harmless now, but set the option when tests are added.
+7. **`SECRET_KEY`** in `.env` is still the placeholder — must be changed before any real use (tracked for the Security phase).
 
 ---
 
-## 8. Proposed Repository Structure
+## 9. Technology stack (confirmed)
 
-```
-NutriLens/
-├── .gitignore
-├── README.md
-├── docker-compose.yml
-│
-├── docs/
-│   ├── development/
-│   │   └── WORKSPACE_AUDIT.md
-│   └── specs/                        ← move PDFs here (optional)
-│
-├── mobile/                           ← Flutter Android app
-│   ├── pubspec.yaml
-│   ├── android/
-│   ├── lib/
-│   │   ├── main.dart
-│   │   ├── core/
-│   │   │   ├── api/                  ← HTTP client, endpoints
-│   │   │   ├── models/               ← Dart data models
-│   │   │   └── theme/
-│   │   ├── features/
-│   │   │   ├── auth/
-│   │   │   ├── scan/                 ← camera + OCR trigger
-│   │   │   ├── results/              ← score display + LLM explanation
-│   │   │   ├── history/
-│   │   │   └── profile/
-│   │   └── shared/
-│   │       └── widgets/
-│   └── test/
-│
-├── backend/                          ← Python FastAPI
-│   ├── requirements.txt
-│   ├── .env.example
-│   ├── alembic.ini
-│   ├── alembic/
-│   │   └── versions/
-│   ├── app/
-│   │   ├── main.py
-│   │   ├── core/
-│   │   │   ├── config.py
-│   │   │   ├── database.py
-│   │   │   └── security.py
-│   │   ├── models/                   ← SQLAlchemy ORM models
-│   │   ├── schemas/                  ← Pydantic schemas
-│   │   ├── routers/
-│   │   │   ├── auth.py
-│   │   │   ├── scan.py
-│   │   │   ├── nutrition.py
-│   │   │   └── user.py
-│   │   ├── services/
-│   │   │   ├── ocr_service.py
-│   │   │   ├── scoring_service.py
-│   │   │   └── llm_service.py
-│   │   └── data/                     ← nutrition reference datasets
-│   └── tests/
-│
-└── infra/                            ← Docker / deployment
-    ├── docker-compose.yml
-    ├── Dockerfile.backend
-    └── postgres/
-        └── init.sql
+- **Mobile:** Flutter 3.41.7 / Dart 3.11.5, Riverpod (state), GoRouter (navigation), Dio (HTTP), SharedPreferences (local storage).
+- **Backend:** Python 3.12, FastAPI 0.115.5, SQLAlchemy 2, Alembic, Uvicorn, bcrypt + python-jose (JWT).
+- **Database:** PostgreSQL 17 (Docker).
+- **Infrastructure:** Docker + Docker Compose.
+- **AI (planned):** Tesseract/pytesseract (OCR), Ollama `llama3.2:3b` (LLM explanation).
+
+Ports on this machine are **8001** (backend) and **5433** (database) — non-standard, chosen to avoid clashes with another project already using 8000/5432 (see Decision 9).
+
+---
+
+## 10. Documentation conflicts found (important)
+
+There are **three different phase-numbering schemes** across the documents, which is confusing and must be reconciled:
+
+1. `RoadMap.docx` and the Blueprint describe a **12-phase** academic roadmap (Research, MVP, Database, OCR, …).
+2. `PHASE_1_REPORT.md` labels Phase 1 as **"Repository Foundation"**, and `PHASE_2_REPORT.md` labels Phase 2 as **"Flutter Android Foundation"**.
+3. The task's authoritative **22-phase** roadmap labels Phase 1 as **"Workspace Audit"** and Phase 2 as **"Repository & Architecture"**.
+
+**Resolution adopted:** the **22-phase roadmap is authoritative.** Mapping the earlier work onto it:
+
+- Old "Phase 1 — Repository Foundation" ≈ part of **Phase 2 (Repository & Architecture)**.
+- Old "Phase 2 — Flutter Android Foundation" ≈ **Phase 3 (Flutter Android Foundation)**.
+
+`WORKSPACE_AUDIT.md` (the old Phase-0 file) claimed "no code exists" — it is now stale and has been replaced by this document.
+
+---
+
+## 11. Commands used during the audit (recorded)
+
+```bash
+# Toolchain
+flutter --version ; docker --version ; git --version
+
+# Repository state
+git log --oneline -30 ; git status --short
+
+# Backend import + routes
+backend/.venv/Scripts/python.exe -c "import sys; sys.path.insert(0,'backend'); import app.models; from app.main import app; print(len(app.routes))"
+
+# Live services
+docker ps
+curl http://localhost:8001/api/v1/health
+docker exec nutrilens_db psql -U nutrilens_user -d nutrilens -c "select tablename from pg_tables where schemaname='public' order by 1"
+
+# Auth flow
+curl -X POST http://localhost:8001/api/v1/auth/register -H "Content-Type: application/json" -d '{...}'
+curl -X POST http://localhost:8001/api/v1/auth/login    -H "Content-Type: application/json" -d '{...}'
+curl http://localhost:8001/api/v1/me            -H "Authorization: Bearer <token>"
+curl http://localhost:8001/api/v1/me/preferences -H "Authorization: Bearer <token>"
+
+# Flutter
+cd mobile && flutter analyze
+cd mobile && flutter test
+
+# Backend tests
+cd backend && .venv/Scripts/python.exe -m pytest -q      # → no tests ran (exit 5)
+
+# Specification extraction (PDFs the editor could not parse)
+pdftotext -layout docs/specs/<file>.pdf docs/specs/_extracted/<file>.txt
 ```
 
 ---
 
-## 9. Development Phases
+## 12. Risks
 
-| Phase | Name | Scope |
-|-------|------|-------|
-| 0 | Workspace Audit | ✅ Complete — this document |
-| 1 | Project Scaffolding | Git init, Flutter project, FastAPI skeleton, Docker Compose, DB migrations baseline, CI skeleton |
-| 2 | Auth & User Profile | JWT auth endpoints, user model, Flutter login/register screens |
-| 3 | OCR Pipeline | Image capture, preprocessing, Tesseract OCR, nutrition label parser |
-| 4 | Nutrition Scoring Engine | Scoring logic per spec, user-profile-aware, nutrient breakdown |
-| 5 | LLM Explanation Layer | Ollama integration, grounded prompt templates, explanation API |
-| 6 | Flutter Results UI | Score display, nutrient breakdown cards, LLM explanation screen |
-| 7 | History & Trends | Scan history persistence, trend charts, Flutter history screen |
-| 8 | Polish & Testing | Unit tests, integration tests, UI polish, error handling |
-| 9 | Deployment Prep | Docker production config, environment hardening, README |
+| Risk | Severity | Note |
+|------|----------|------|
+| Large uncommitted change set could be lost | **High** | Commit and review it (Phase 2). |
+| No backend tests | **High** | Regressions like §7.1 can go unnoticed. |
+| Android build not yet reproduced by this audit | Medium | Previous report cited a OneDrive file-lock; must confirm the app builds on an emulator in Phase 3. |
+| Specification PDFs unreadable by tooling | Low | Mitigated by `docs/specs/_extracted/`. |
+| Error-envelope mismatch (§8.2) | Low | Fix in Phase 6/19. |
+| `SECRET_KEY` placeholder | Medium | Must change before real use. |
 
 ---
 
-## 10. Recommended Phase 1 Actions
+## 13. Recommended next phase
 
-Phase 1 is **Project Scaffolding**. Complete these steps in order:
+**Phase 2 — Repository & Architecture**
 
-1. **Fix PATH** — Add `C:\Android\sdk\platform-tools`, `C:\Android\sdk\emulator`, and `C:\Program Files\PostgreSQL\18\bin` to Windows system PATH.
-
-2. **Initialise Git** — Run `git init`, create `.gitignore` (Flutter + Python + Docker), make initial commit.
-
-3. **Create Flutter project** — `flutter create --org com.nutrilens --platforms android mobile` inside the workspace root.
-
-4. **Create FastAPI skeleton** — `backend/` directory with `requirements.txt`, `app/main.py`, `core/config.py`, `core/database.py`.
-
-5. **Create Docker Compose** — Services: `db` (PostgreSQL 18), `backend` (FastAPI). Mount volumes for data persistence.
-
-6. **Initialise Alembic** — `alembic init alembic` inside `backend/`, configure to point at the Dockerised PostgreSQL instance.
-
-7. **Create baseline DB migration** — Empty initial migration to confirm Alembic + SQLAlchemy + PostgreSQL pipeline works end-to-end.
-
-8. **Verify emulator** — Boot Pixel 6 AVD, run `flutter run` targeting the emulator to confirm the Flutter → Android toolchain is fully operational.
-
-9. **Commit scaffold** — All scaffolding committed with a clean `git log`.
+1. Review and **commit** the existing uncommitted backend/frontend work as a clean milestone.
+2. Remove the duplicate specification PDFs from the repository root.
+3. Confirm the architecture and repository layout match the System Architecture specification.
+4. Add a **minimal backend test suite** (health + auth + preferences) so the project has a safety net early.
+5. Document any remaining gaps between the specification and the implementation.
 
 ---
 
-*Audit complete. Awaiting instruction to proceed to Phase 1.*
+*Phase 1 (Workspace Audit) complete. Existing code verified; two real bugs found and fixed; all findings documented. Awaiting confirmation before starting Phase 2.*

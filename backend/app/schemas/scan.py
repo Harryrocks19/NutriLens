@@ -1,0 +1,36 @@
+from pydantic import BaseModel, Field
+
+
+class ScanCreate(BaseModel):
+    input_type: str = Field(pattern="^(barcode|image|both)$")
+    barcode: str | None = None
+
+
+class ScanRead(BaseModel):
+    id: str
+    input_type: str
+    barcode: str | None
+    status: str
+    ocr_confidence: float | None
+    product_id: str | None
+    model_config = {"from_attributes": True}
+
+
+class ExtractedFieldsUpdate(BaseModel):
+    product_name: str | None = None
+    brand: str | None = None
+    ingredients_raw: str | None = None
+    nutrition_raw: dict | None = None
+
+
+class AnalysisRead(BaseModel):
+    id: str
+    scan_id: str
+    ingredient_score: float | None
+    nutrition_score: float | None
+    suitability_score: float | None
+    overall_score: float | None
+    action_label: str | None
+    confidence: float | None
+    explanation: str | None
+    model_config = {"from_attributes": True}

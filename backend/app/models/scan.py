@@ -1,0 +1,26 @@
+from sqlalchemy import Float, ForeignKey, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.models.base import TimestampMixin, UUIDPrimaryKey
+
+
+class Scan(Base, UUIDPrimaryKey, TimestampMixin):
+    __tablename__ = "scans"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    input_type: Mapped[str] = mapped_column(String(20), nullable=False)   # barcode | image | both
+    barcode: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    image_ref: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False)
+    raw_ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    analysis_results: Mapped[list["AnalysisResult"]] = relationship(  # noqa: F821
+        "AnalysisResult", back_populates="scan", cascade="all, delete-orphan"
+    )
