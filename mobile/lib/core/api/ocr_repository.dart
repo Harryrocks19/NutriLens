@@ -125,9 +125,10 @@ class OcrRepository {
     return response;
   }
 
-  Future<Map<String, dynamic>> getPersonalSuitability(String productId) async {
-    final response = await _client.get(
-      '/api/v1/personalization/suitability?product_id=$productId',
+  Future<Map<String, dynamic>> personalizeScan(String scanId) async {
+    final response = await _client.post(
+      '/api/v1/scans/$scanId/personalize',
+      {},
     );
     return response;
   }

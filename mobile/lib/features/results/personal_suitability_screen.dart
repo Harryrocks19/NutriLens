@@ -36,7 +36,7 @@ class _PersonalSuitabilityScreenState extends ConsumerState<PersonalSuitabilityS
       return;
     }
     try {
-      final res = await repo.getPersonalSuitability(widget.productId);
+      final res = await repo.personalizeScan(widget.productId);
       if (!mounted) return;
       setState(() {
         _suitability = res['data'];
