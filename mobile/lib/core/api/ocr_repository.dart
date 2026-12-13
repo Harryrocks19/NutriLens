@@ -71,6 +71,30 @@ class OcrRepository {
     );
     return response;
   }
+
+  Future<Map<String, dynamic>> explainProduct(String scanId) async {
+    final response = await _client.post(
+      '/api/v1/explanations/product?scan_id=$scanId',
+      {},
+    );
+    return response;
+  }
+
+  Future<Map<String, dynamic>> explainIngredient(String ingredientId) async {
+    final response = await _client.post(
+      '/api/v1/explanations/ingredient?ingredient_id=$ingredientId',
+      {},
+    );
+    return response;
+  }
+
+  Future<Map<String, dynamic>> answerQuestion(String scanId, String question) async {
+    final response = await _client.post(
+      '/api/v1/explanations/question?scan_id=$scanId&question=$question',
+      {},
+    );
+    return response;
+  }
 }
 
 class MultipartFile {

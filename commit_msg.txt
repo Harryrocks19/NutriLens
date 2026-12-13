@@ -1,25 +1,23 @@
-feat: Phase 13 - Recommendation Engine
+feat: Phase 14 - Grounded AI Explanation
 
 Backend:
-- Add RecommendationService with:
-  - GET /recommendations?product_id=&limit= - ranked alternatives in same category
-  - POST /recommendations/compare - side-by-side product comparison
-  - GET /recommendations/history - user's comparison history
-  - GET /recommendations/history/{id} - comparison detail
-- Score each candidate using ScoringEngine (deterministic)
-- Rank by suitability_score DESC, then overall_score DESC
-- Store recommendations in recommendations table with methodology_version_id
-- Store comparisons in comparisons table
-- Compute nutrient differences with better/worse indicators
-- Register recommendation router in main.py
+- Add LLMService using Ollama (llama3.2:3b) via httpx
+- STRICT grounding: LLM only receives structured facts, never raw user data
+- POST /explanations/product - generate explanation for analysis result
+- POST /explanations/ingredient - explain single ingredient using stored field
+- POST /explanations/question - answer follow-up question grounded in product facts
+- Validation: reject medical claims, invented scores, unknown ingredient names
+- Fallback: structured reason codes when Ollama unavailable
+- Model version tracking via ModelVersion table
+- Prompt template at ai/prompts/explain_score.txt
 
 Flutter:
-- Add AlternativesScreen - list of recommended products with scores and action labels
-- Add CompareScreen - side-by-side comparison with score gauges, nutrient differences, winner badge
-- Add getRecommendations and compareProducts to OcrRepository
-- Add /alternatives and /compare routes to GoRouter
+- Add ExplanationCard widget with AI-generated label, fallback indicator, disclaimer
+- Add ExplanationScreen - full explanation page for a scan
+- Add explainProduct, explainIngredient, answerQuestion to OcrRepository
+- Add /explanation route to GoRouter
 
 Tests:
-- Add 6 pytest tests for recommendation engine
-- All 69 backend tests pass
+- Add pytest tests for explanation endpoints (no analysis, not found)
+- All 74 backend tests pass
 - Flutter analyze: 0 issues

@@ -1075,6 +1075,46 @@ def test_get_recommendations(client, auth_headers):
     assert source_product_id not in rec_ids
 
 
+# ── Phase 14: Grounded AI Explanation ──────────────────────────
+
+def test_explain_product_no_analysis(client, auth_headers):
+    """Explain on scan without analysis should fail."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/explanations/product?scan_id={scan_id}", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_explain_scan_not_found(client, auth_headers):
+    """Explain on non-existent scan should fail."""
+    res = client.post("/api/v1/explanations/product?scan_id=nonexistent-id", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_explain_ingredient_not_found(client, auth_headers):
+    """Explain non-existent ingredient should fail."""
+    res = client.post("/api/v1/explanations/ingredient?ingredient_id=nonexistent-id", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_answer_question_no_analysis(client, auth_headers):
+    """Question on scan without analysis should fail."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/explanations/question?scan_id={scan_id}&question=What is the sugar content?", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_answer_question_not_found(client, auth_headers):
+    """Question on non-existent scan should fail."""
+    res = client.post("/api/v1/explanations/question?scan_id=nonexistent-id&question=test", headers=auth_headers)
+    assert res.status_code == 404
+
+
 def test_get_recommendations_invalid_product(client, auth_headers):
     """Recommendations for non-existent product should fail."""
     res = client.get("/api/v1/recommendations?product_id=nonexistent-id", headers=auth_headers)
