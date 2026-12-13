@@ -12,6 +12,7 @@ import '../../features/scan/scan_screen.dart';
 import '../../features/scan/product_detail_screen.dart';
 import '../../features/history/history_screen.dart';
 import '../../features/profile/profile_screen.dart';
+import '../../features/results/ocr_review_screen.dart';
 import '../../shared/widgets/app_shell.dart';
 
 class Routes {
@@ -24,6 +25,7 @@ class Routes {
   static const home = '/home';
   static const scan = '/scan';
   static const productDetail = '/product';
+  static const ocrReview = '/ocr-review';
   static const history = '/history';
   static const profile = '/profile';
 }
@@ -90,6 +92,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: Routes.productDetail,
         builder: (context, state) => const ProductDetailScreen(),
+      ),
+      GoRoute(
+        path: Routes.ocrReview,
+        builder: (context, state) {
+          final scanId = state.uri.queryParameters['scanId'] ?? '';
+          return OcrReviewScreen(scanId: scanId);
+        },
       ),
       ShellRoute(
         builder: (context, state, child) => AppShell(child: child),

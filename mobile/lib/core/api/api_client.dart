@@ -57,6 +57,9 @@ class ApiClient {
 
   late final Dio _dio;
 
+  /// Public accessor for multipart uploads (e.g., image upload).
+  Dio get dio => _dio;
+
   Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(path, data: body);

@@ -6,6 +6,7 @@ import '../models/user_profile.dart';
 import '../utils/app_constants.dart';
 import 'api_client.dart';
 import 'auth_repository.dart';
+import 'ocr_repository.dart';
 import 'product_repository.dart';
 import 'user_repository.dart';
 
@@ -111,6 +112,13 @@ final productRepositoryProvider = Provider<ProductRepository?>((ref) {
   final client = ref.watch(authedClientProvider);
   if (client == null) return null;
   return ProductRepository(client);
+});
+
+// ── OCR repository (authenticated) ───────────────────────────
+final ocrRepositoryProvider = Provider<OcrRepository?>((ref) {
+  final client = ref.watch(authedClientProvider);
+  if (client == null) return null;
+  return OcrRepository(client);
 });
 
 // ── Barcode product lookup ────────────────────────────────────

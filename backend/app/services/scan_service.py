@@ -1,8 +1,10 @@
+import io
 import os
-import uuid
 
+from PIL import Image, ImageOps, ImageEnhance
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.exceptions import NotFoundError, OcrFailedError, InsufficientDataError
 from app.models.analysis import AnalysisResult
 from app.models.scan import Scan
@@ -11,6 +13,10 @@ from app.schemas.scan import AnalysisRead, ExtractedFieldsUpdate, ScanCreate, Sc
 
 # Images stored locally during development; Phase 8 (OCR) will process them
 _IMAGE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "images")
+
+# Allowed MIME types for image upload
+_ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+_MAX_IMAGE_SIZE = 4000  # max width or height in pixels
 
 
 class ScanService:
@@ -39,8 +45,41 @@ class ScanService:
         return [ScanRead.model_validate(s)
                 for s in self.repo.list_by_user(user_id, limit=limit, offset=offset)]
 
-    def save_image(self, user_id: str, scan_id: str, content: bytes, filename: str) -> ScanRead:
+    def save_image(self, user_id: str, scan_id: str, content: bytes, filename: str,
+                   content_type: str | None = None) -> ScanRead:
         scan = self._get_owned(user_id, scan_id)
+
+        # Validate MIME type
+        if content_type and content_type not in _ALLOWED_MIME_TYPES:
+            raise OcrFailedError(
+                f"Unsupported image type: {content_type}. "
+                f"Allowed: {', '.join(sorted(_ALLOWED_MIME_TYPES))}."
+            )
+
+        # Validate size (10 MB)
+        max_bytes = 10 * 1024 * 1024
+        if len(content) > max_bytes:
+            raise OcrFailedError(
+                f"Image too large: {len(content) / (1024 * 1024):.1f} MB. "
+                f"Maximum: 10 MB."
+            )
+
+        # Validate dimensions
+        try:
+            img = Image.open(io.BytesIO(content))
+            img.verify()
+            img = Image.open(io.BytesIO(content))
+            width, height = img.size
+            if width > _MAX_IMAGE_SIZE or height > _MAX_IMAGE_SIZE:
+                raise OcrFailedError(
+                    f"Image dimensions {width}x{height} exceed maximum "
+                    f"{_MAX_IMAGE_SIZE}x{_MAX_IMAGE_SIZE} pixels."
+                )
+        except OcrFailedError:
+            raise
+        except Exception as exc:
+            raise OcrFailedError(f"Invalid image file: {exc}") from exc
+
         os.makedirs(_IMAGE_DIR, exist_ok=True)
         ext = os.path.splitext(filename)[-1].lower() or ".jpg"
         ref = f"{scan_id}{ext}"
@@ -54,22 +93,132 @@ class ScanService:
 
     def trigger_ocr(self, user_id: str, scan_id: str) -> ScanRead:
         """
-        OCR stub — marks scan as ocr_pending.
-        Real OCR implementation is in Phase 8.
+        Run real Tesseract OCR pipeline on the uploaded image.
+        Falls back gracefully if Tesseract is not available.
         """
         scan = self._get_owned(user_id, scan_id)
         if not scan.image_ref and not scan.barcode:
             raise InsufficientDataError("No image or barcode to process.")
-        scan.status = "ocr_pending"
+
+        if scan.image_ref:
+            ext = os.path.splitext(scan.image_ref)[-1] or ".jpg"
+            image_path = os.path.join(_IMAGE_DIR, f"{scan_id}{ext}")
+            if not os.path.exists(image_path):
+                raise InsufficientDataError("Uploaded image not found on disk.")
+            try:
+                ocr_result = self._run_ocr_pipeline(image_path)
+            except OcrFailedError:
+                raise
+            except Exception as exc:
+                raise OcrFailedError(f"OCR processing failed: {exc}") from exc
+
+            scan.raw_ocr_text = ocr_result["raw_text"]
+            scan.ocr_confidence = ocr_result["confidence"]
+            scan.ocr_product_name = ocr_result.get("product_name")
+            scan.ocr_brand = ocr_result.get("brand")
+            scan.ocr_nutrition_raw = ocr_result.get("nutrition_raw")
+            scan.status = "ocr_completed"
+        else:
+            scan.status = "ocr_pending"
+
         self.db.commit()
         self.db.refresh(scan)
         return ScanRead.model_validate(scan)
 
+    def _run_ocr_pipeline(self, image_path: str) -> dict:
+        """
+        Preprocess image with Pillow, run Tesseract OCR, extract structured fields.
+        Returns dict with raw_text, confidence, product_name, brand, nutrition_raw.
+        """
+        import pytesseract
+
+        # Set tesseract command from config if provided
+        if settings.tesseract_cmd:
+            pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+
+        # 1. Load and preprocess image
+        img = Image.open(image_path).convert("L")  # grayscale
+        img = ImageOps.autocontrast(img)           # enhance contrast
+        enhancer = ImageEnhance.Contrast(img)
+        img = enhancer.enhance(1.5)
+
+        # Resize if too small for good OCR
+        width, height = img.size
+        if width < 1000:
+            scale = 1000 / width
+            img = img.resize((int(width * scale), int(height * scale)), Image.LANCZOS)
+
+        # 2. Run Tesseract OCR with Indian English config
+        try:
+            data = pytesseract.image_to_data(
+                img,
+                lang="eng",
+                config="--psm 6",
+                output_type=pytesseract.Output.DICT,
+            )
+        except pytesseract.TesseractNotFoundError as exc:
+            raise OcrFailedError(
+                "Tesseract OCR engine is not installed on this system. "
+                "Install Tesseract OCR to enable label text extraction."
+            ) from exc
+
+        # 3. Extract raw text and confidence
+        raw_text = pytesseract.image_to_string(img, lang="eng", config="--psm 6")
+        confidences = [c for c in data["conf"] if c > 0]
+        avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+        avg_confidence = round(avg_confidence / 100.0, 3)  # convert to 0-1 scale
+
+        # 4. Extract structured fields
+        product_name, brand = self._extract_product_info(raw_text)
+        nutrition_raw = self._extract_nutrition(raw_text)
+
+        return {
+            "raw_text": raw_text.strip(),
+            "confidence": avg_confidence,
+            "product_name": product_name,
+            "brand": brand,
+            "nutrition_raw": nutrition_raw,
+        }
+
+    @staticmethod
+    def _extract_product_info(raw_text: str) -> tuple[str | None, str | None]:
+        """Heuristically extract product name and brand from OCR text."""
+        lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
+        if not lines:
+            return None, None
+        # First non-empty line is often the brand/product name
+        product_name = lines[0] if len(lines[0]) <= 100 else None
+        brand = product_name  # Simplistic: first line as brand
+        return product_name, brand
+
+    @staticmethod
+    def _extract_nutrition(raw_text: str) -> str | None:
+        """Heuristically extract nutrition table as JSON string."""
+        import json
+        nutrition = {}
+        text_lower = raw_text.lower()
+        for key, label in [
+            ("energy_kcal", "energy"),
+            ("total_fat_g", "fat"),
+            ("sugar_g", "sugar"),
+            ("protein_g", "protein"),
+            ("sodium_mg", "sodium"),
+        ]:
+            if label in text_lower:
+                nutrition[key] = None  # Placeholder — full parsing in Phase 10
+        return json.dumps(nutrition) if nutrition else None
+
     def update_extracted_fields(self, user_id: str, scan_id: str,
                                 data: ExtractedFieldsUpdate) -> ScanRead:
         scan = self._get_owned(user_id, scan_id)
-        if data.ingredients_raw:
+        if data.product_name is not None:
+            scan.ocr_product_name = data.product_name
+        if data.brand is not None:
+            scan.ocr_brand = data.brand
+        if data.ingredients_raw is not None:
             scan.raw_ocr_text = data.ingredients_raw
+        if data.nutrition_raw is not None:
+            scan.ocr_nutrition_raw = data.nutrition_raw
         scan.status = "fields_confirmed"
         self.db.commit()
         self.db.refresh(scan)

@@ -1,6 +1,8 @@
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/api/providers.dart';
@@ -18,13 +20,42 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
   final MobileScannerController _controller = MobileScannerController(
     detectionSpeed: DetectionSpeed.noDuplicates,
   );
+  CameraController? _cameraController;
   bool _torchOn = false;
   bool _processing = false;
 
   @override
   void dispose() {
     _controller.dispose();
+    _cameraController?.dispose();
     super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _initCameras();
+  }
+
+  Future<void> _initCameras() async {
+    try {
+      final cameras = await availableCameras();
+      if (!mounted) return;
+      setState(() {});
+      if (cameras.isNotEmpty) {
+        _cameraController = CameraController(
+          cameras[0],
+          ResolutionPreset.medium,
+          enableAudio: false,
+        );
+        await _cameraController!.initialize();
+        if (!mounted) return;
+        setState(() {});
+      }
+    } catch (e) {
+      // Camera not available on this device/emulator
+      debugPrint('Camera init failed: $e');
+    }
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
@@ -76,12 +107,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
             FilledButton.icon(
               onPressed: () {
                 Navigator.pop(context);
-                // OCR fallback — Phase 8
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Label OCR coming in Phase 8.')),
-                );
-                setState(() => _processing = false);
-                _controller.start();
+                _startOcrFlow();
               },
               icon: const Icon(Icons.document_scanner_outlined),
               label: const Text('Scan Label Instead'),
@@ -110,6 +136,121 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  Future<void> _startOcrFlow() async {
+    setState(() => _processing = true);
+    await _controller.stop();
+
+    if (!mounted) return;
+
+    // Show source selection: camera or gallery
+    final source = await showModalBottomSheet<ImageSource?>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.camera_alt_outlined, size: 48, color: AppColors.primary),
+            const SizedBox(height: 16),
+            const Text('Capture Label Image',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 24),
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('Take Photo'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library),
+              title: const Text('Choose from Gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted) {
+      setState(() => _processing = false);
+      await _controller.start();
+      return;
+    }
+
+    if (source == null) {
+      setState(() => _processing = false);
+      await _controller.start();
+      return;
+    }
+
+    XFile? imageFile;
+    if (source == ImageSource.camera) {
+      if (_cameraController == null || !_cameraController!.value.isInitialized) {
+        setState(() => _processing = false);
+        await _controller.start();
+        _showErrorSnack('Camera not available.');
+        return;
+      }
+      try {
+        final photo = await _cameraController!.takePicture();
+        imageFile = XFile(photo.path);
+      } catch (e) {
+        setState(() => _processing = false);
+        await _controller.start();
+        _showErrorSnack('Failed to capture photo.');
+        return;
+      }
+    } else {
+      imageFile = await ImagePicker().pickImage(source: ImageSource.gallery);
+    }
+
+    if (!mounted) {
+      setState(() => _processing = false);
+      await _controller.start();
+      return;
+    }
+
+    if (imageFile == null) {
+      setState(() => _processing = false);
+      await _controller.start();
+      return;
+    }
+
+    // Read image bytes
+    final bytes = await imageFile.readAsBytes();
+
+    // Create scan session
+    final repo = ref.read(ocrRepositoryProvider);
+    if (repo == null) {
+      setState(() => _processing = false);
+      await _controller.start();
+      _showErrorSnack('Not authenticated.');
+      return;
+    }
+
+    try {
+      final createRes = await ref.read(authedClientProvider)!.post(
+        '/api/v1/scans',
+        {'input_type': 'image'},
+      );
+      final scanId = createRes['data']['id'] as String;
+
+      // Upload image
+      await repo.uploadImage(scanId, bytes, imageFile.name);
+
+      // Navigate to OCR review (triggerOCR happens there)
+      if (!mounted) return;
+      context.go('/ocr-review?scanId=$scanId');
+    } catch (e) {
+      setState(() => _processing = false);
+      await _controller.start();
+      _showErrorSnack('Scan failed: $e');
+    }
   }
 
   @override

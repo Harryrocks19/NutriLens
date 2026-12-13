@@ -39,7 +39,8 @@ async def upload_image(
 ):
     content = await file.read(_MAX_IMAGE_BYTES)
     return success(ScanService(db).save_image(
-        user_id, scan_id, content, file.filename or "label.jpg"
+        user_id, scan_id, content, file.filename or "label.jpg",
+        content_type=file.content_type,
     ).model_dump())
 
 

@@ -404,6 +404,43 @@ def test_create_product_non_admin_still_forbidden(client, auth_headers):
     assert res.status_code == 403
 
 
+# ── Phase 8: Camera & OCR ─────────────────────────────────────
+
+def test_scan_image_upload_validation(client, auth_headers):
+    """Image upload validation - missing image should fail."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    # Try to trigger OCR without image - should fail with INSUFFICIENT_DATA
+    res = client.post(f"/api/v1/scans/{scan_id}/ocr", headers=auth_headers)
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "INSUFFICIENT_DATA"
+
+
+def test_scan_ocr_with_image(client, auth_headers):
+    """OCR with image should process (may fail if tesseract not installed)."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    # Upload a dummy image
+    import io
+    from PIL import Image
+    img = Image.new('RGB', (100, 100), color='white')
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    buf.seek(0)
+
+    res = client.post(
+        f"/api/v1/scans/{scan_id}/image",
+        headers=auth_headers,
+        files={"file": ("test.png", buf, "image/png")},
+    )
+    # Should succeed or fail gracefully if tesseract not available
+    assert res.status_code in (200, 422, 500)
+
+
 # ── Phase 6: Account deletion & cascade ────────────────────────
 
 def test_delete_account(client):

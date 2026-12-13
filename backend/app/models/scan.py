@@ -20,6 +20,9 @@ class Scan(Base, UUIDPrimaryKey, TimestampMixin):
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False)
     raw_ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_product_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    ocr_brand: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    ocr_nutrition_raw: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
 
     analysis_results: Mapped[list["AnalysisResult"]] = relationship(  # noqa: F821
         "AnalysisResult", back_populates="scan", cascade="all, delete-orphan"

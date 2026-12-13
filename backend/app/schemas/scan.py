@@ -13,6 +13,9 @@ class ScanRead(BaseModel):
     status: str
     ocr_confidence: float | None
     product_id: str | None
+    ocr_product_name: str | None = None
+    ocr_brand: str | None = None
+    ocr_nutrition_raw: str | None = None
     model_config = {"from_attributes": True}
 
 
