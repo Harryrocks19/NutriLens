@@ -10,6 +10,7 @@ import '../../features/auth/register_screen.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/scan/scan_screen.dart';
 import '../../features/scan/product_detail_screen.dart';
+import '../../features/history/history_detail_screen.dart';
 import '../../features/history/history_screen.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../features/results/ocr_review_screen.dart';
@@ -40,6 +41,7 @@ class Routes {
   static const alternatives = '/alternatives';
   static const compare = '/compare';
   static const explanation = '/explanation';
+  static const historyDetail = '/history-detail';
   static const history = '/history';
   static const profile = '/profile';
 }
@@ -167,6 +169,13 @@ final routerProvider = Provider<GoRouter>((ref) {
           final productAId = state.uri.queryParameters['productAId'] ?? '';
           final productBId = state.uri.queryParameters['productBId'] ?? '';
           return CompareScreen(productAId: productAId, productBId: productBId);
+        },
+      ),
+      GoRoute(
+        path: Routes.historyDetail,
+        builder: (context, state) {
+          final scanId = state.uri.queryParameters['scanId'] ?? '';
+          return HistoryDetailScreen(scanId: scanId);
         },
       ),
       GoRoute(

@@ -95,6 +95,35 @@ class OcrRepository {
     );
     return response;
   }
+
+  Future<Map<String, dynamic>> getScans({
+    int limit = 20,
+    String? cursor,
+    String? dateFrom,
+    String? dateTo,
+    String? status,
+  }) async {
+    final queryParams = <String, String>{'limit': limit.toString()};
+    if (cursor != null) queryParams['cursor'] = cursor;
+    if (dateFrom != null) queryParams['date_from'] = dateFrom;
+    if (dateTo != null) queryParams['date_to'] = dateTo;
+    if (status != null) queryParams['status'] = status;
+    final queryString = queryParams.entries
+        .map((e) => '${e.key}=${e.value}')
+        .join('&');
+    final path = '/api/v1/scans?$queryString';
+    final response = await _client.get(path);
+    return response;
+  }
+
+  Future<void> deleteScan(String scanId) async {
+    await _client.delete('/api/v1/scans/$scanId');
+  }
+
+  Future<Map<String, dynamic>> getScan(String scanId) async {
+    final response = await _client.get('/api/v1/scans/$scanId');
+    return response;
+  }
 }
 
 class MultipartFile {

@@ -1,0 +1,16 @@
+feat: Phase 16 - Scan History (Flutter frontend)
+
+Flutter:
+- Add HistoryScreen with cursor-based pagination, pull-to-refresh, swipe-to-delete
+- Add HistoryDetailScreen showing original score, action label, methodology version
+- Add getScans and getScan methods to OcrRepository
+- Add /history-detail route to GoRouter
+
+Backend (already committed):
+- GET /scans with cursor-based pagination, date filter, status filter
+- GET /scans/{id} includes analysis_result
+- DELETE /scans/{id} with cascade
+
+Tests:
+- All 81 backend tests pass
+- Flutter analyze: 0 issues
