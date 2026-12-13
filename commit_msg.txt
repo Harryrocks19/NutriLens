@@ -1,18 +1,17 @@
-feat: Phase 10 - Nutrition Engine
+feat: Phase 11 - Personalization
 
 Backend:
-- Add NutritionParserService - parses raw OCR nutrition table text
-  - Extracts: energy (kcal/kJ), fat, saturated fat, trans fat, carbs, sugar, added sugar, fibre, protein, sodium
-  - Handles Indian label formats (per 100g and per serving)
-  - Unit normalization: kJ to kcal conversion
-  - Validation: rejects negative values, energy >900kcal/100g, fat >100g/100g
-  - Serving size normalization: stores per-100g equivalents alongside per-serving
-  - Confidence scoring based on fields found
-- Add NutritionService - runs parser on scan, stores results in NutritionFacts
-- Add POST /scans/{id}/parse-nutrition endpoint
-- Fix scan_service.py to serialize nutrition_raw dict to JSON string for Text column
-- Register nutrition router in main.py
+- Add PersonalizationService with dietary preference checks (vegetarian, vegan, gluten-free, dairy-free)
+- Add avoid-list matching (exact and fuzzy against ingredient names)
+- Add health goal checks (weight_loss, heart_health, diabetes_friendly, muscle_gain, low_sodium)
+- Add POST /scans/{id}/personalize endpoint
+- Store results in analysis_reasons table with reason codes
+- Calculate suitability_score (0-100) based on rule violations
+- Register personalization router in main.py
 
 Tests:
-- Add 8 pytest tests for nutrition parser (standard label, kJ→kcal, invalid energy, negative fat, empty text, endpoint, no text, not found)
-- All 57 backend tests pass
+- Add pytest tests for personalize (no product, not found)
+- All 59 backend tests pass
+
+Flutter:
+- analyze: 0 issues

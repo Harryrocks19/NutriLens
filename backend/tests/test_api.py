@@ -821,3 +821,24 @@ def test_delete_account_cascade(client):
         assert db.query(AnalysisResult).filter(AnalysisResult.scan_id == scan_id).first() is None
     finally:
         db.close()
+
+
+# ── Phase 11: Personalization ──────────────────────────
+
+def test_personalize_no_product(client, auth_headers):
+    """Personalize on scan without product should still work."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/scans/{scan_id}/personalize", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert "suitability_score" in data
+    assert data["suitability_score"] == 100
+
+
+def test_personalize_scan_not_found(client, auth_headers):
+    """Personalize on non-existent scan should fail."""
+    res = client.post("/api/v1/scans/nonexistent-id/personalize", headers=auth_headers)
+    assert res.status_code == 404
