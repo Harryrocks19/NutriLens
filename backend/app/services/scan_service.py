@@ -6,6 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.exceptions import NotFoundError, OcrFailedError, InsufficientDataError
+from datetime import datetime, timezone
+from typing import Any
+from sqlalchemy import desc, or_
 from app.models.analysis import AnalysisResult
 from app.models.scan import Scan
 from app.repositories.scan_repository import ScanRepository
@@ -39,11 +42,92 @@ class ScanService:
         return ScanRead.model_validate(scan)
 
     def get_scan(self, user_id: str, scan_id: str) -> ScanRead:
-        return ScanRead.model_validate(self._get_owned(user_id, scan_id))
+        scan = self._get_owned(user_id, scan_id)
+        scan_read = ScanRead.model_validate(scan)
+        # Include latest analysis result
+        analysis = (
+            self.db.query(AnalysisResult)
+            .filter(AnalysisResult.scan_id == scan_id)
+            .order_by(AnalysisResult.created_at.desc())
+            .first()
+        )
+        if analysis:
+            reasons = [
+                {
+                    "reason_code": r.reason_code,
+                    "weight": r.weight,
+                    "explanation": r.explanation,
+                }
+                for r in analysis.reasons
+            ]
+            scan_read.analysis_result = AnalysisRead(
+                id=str(analysis.id),
+                scan_id=str(analysis.scan_id),
+                methodology_version_id=str(analysis.methodology_version_id) if analysis.methodology_version_id else None,
+                ingredient_score=analysis.ingredient_score,
+                nutrition_score=analysis.nutrition_score,
+                suitability_score=analysis.suitability_score,
+                overall_score=analysis.overall_score,
+                action_label=analysis.action_label,
+                confidence=analysis.confidence,
+                explanation=analysis.explanation,
+                reasons=reasons,
+            )
+        return scan_read
 
-    def list_scans(self, user_id: str, limit: int = 20, offset: int = 0) -> list[ScanRead]:
-        return [ScanRead.model_validate(s)
-                for s in self.repo.list_by_user(user_id, limit=limit, offset=offset)]
+    def list_scans(
+        self,
+        user_id: str,
+        limit: int = 20,
+        cursor: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        """List scans with cursor-based pagination, date filter, and status filter."""
+        query = self.db.query(Scan).filter(Scan.user_id == user_id)
+
+        # Date filters
+        if date_from:
+            query = query.filter(Scan.created_at >= date_from)
+        if date_to:
+            query = query.filter(Scan.created_at <= date_to)
+
+        # Status filter
+        if status:
+            query = query.filter(Scan.status == status)
+
+        # Cursor pagination (cursor is a created_at ISO string)
+        if cursor:
+            try:
+                cursor_dt = datetime.fromisoformat(cursor)
+                query = query.filter(Scan.created_at < cursor_dt)
+            except ValueError:
+                pass  # Ignore invalid cursor
+
+        # Order by created_at desc for consistent pagination
+        query = query.order_by(desc(Scan.created_at))
+
+        # Fetch one extra to detect if there's a next page
+        scans = query.limit(limit + 1).all()
+        has_more = len(scans) > limit
+        scans = scans[:limit]
+
+        next_cursor = None
+        if has_more and scans:
+            next_cursor = scans[-1].created_at.isoformat()
+
+        return {
+            "scans": [ScanRead.model_validate(s) for s in scans],
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+        }
+
+    def delete_scan(self, user_id: str, scan_id: str) -> None:
+        """Delete a scan and all its associated data (cascade)."""
+        scan = self._get_owned(user_id, scan_id)
+        self.db.delete(scan)
+        self.db.commit()
 
     def save_image(self, user_id: str, scan_id: str, content: bytes, filename: str,
                    content_type: str | None = None) -> ScanRead:

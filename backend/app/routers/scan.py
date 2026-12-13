@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Query, UploadFile, File
+from fastapi import APIRouter, Query, UploadFile, File, HTTPException, status
 
 from app.core.dependencies import CurrentUserId, DbSession
 from app.core.responses import success
@@ -16,19 +16,34 @@ def create_scan(body: ScanCreate, user_id: CurrentUserId, db: DbSession):
     return success(ScanService(db).create_scan(user_id, body).model_dump())
 
 
-@router.get("", summary="List scan history")
+@router.get("", summary="List scan history with cursor pagination")
 def list_scans(
     user_id: CurrentUserId,
     db: DbSession,
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    cursor: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    status: str | None = Query(default=None),
 ):
-    return success([s.model_dump() for s in ScanService(db).list_scans(user_id, limit=limit, offset=offset)])
+    return success(ScanService(db).list_scans(
+        user_id, limit=limit, cursor=cursor,
+        date_from=date_from, date_to=date_to, status=status,
+    ))
 
 
-@router.get("/{scan_id}", summary="Get scan")
+@router.get("/{scan_id}", summary="Get scan with analysis result")
 def get_scan(scan_id: str, user_id: CurrentUserId, db: DbSession):
     return success(ScanService(db).get_scan(user_id, scan_id).model_dump())
+
+
+@router.delete("/{scan_id}", summary="Delete a scan (cascade)")
+def delete_scan(scan_id: str, user_id: CurrentUserId, db: DbSession):
+    ScanService(db).delete_scan(user_id, scan_id)
+    return success({"message": "Scan deleted successfully."})
+
+
+@router.post("/{scan_id}/image", summary="Upload label image")
 
 
 @router.post("/{scan_id}/image", summary="Upload label image")

@@ -36,6 +36,8 @@ class HomeScreen extends ConsumerWidget {
                 style: TextStyle(color: Colors.grey[600])),
             const SizedBox(height: 28),
             _ScanCta(onTap: () => context.go(Routes.scan)),
+            const SizedBox(height: 16),
+            _QuickActionRow(),
             const SizedBox(height: 28),
             _ProfileSummaryCard(isComplete: profile.isComplete),
             const SizedBox(height: 28),
@@ -170,6 +172,79 @@ class _RecentScansPlaceholder extends StatelessWidget {
           Text('Your scan history will appear here.',
               style: TextStyle(fontSize: 13, color: Colors.grey[400])),
         ],
+      ),
+    );
+  }
+}
+
+class _QuickActionRow extends StatelessWidget {
+  const _QuickActionRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: _QuickActionCard(
+            icon: Icons.compare_arrows,
+            label: 'Compare Products',
+            color: AppColors.primary,
+            onTap: () => context.go(Routes.alternatives),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _QuickActionCard(
+            icon: Icons.history,
+            label: 'Scan History',
+            color: AppColors.secondary,
+            onTap: () => context.go(Routes.history),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _QuickActionCard extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _QuickActionCard({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: color.withAlpha(30),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withAlpha(100)),
+        ),
+        child: Column(
+          children: [
+            Icon(icon, size: 40, color: color),
+            const SizedBox(height: 12),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }

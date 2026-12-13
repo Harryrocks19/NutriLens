@@ -331,7 +331,9 @@ def test_list_scans(client, auth_headers):
     client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "barcode", "barcode": "111"})
     res = client.get("/api/v1/scans", headers=auth_headers)
     assert res.status_code == 200
-    assert isinstance(res.json()["data"], list)
+    data = res.json()["data"]
+    assert isinstance(data["scans"], list)
+    assert len(data["scans"]) >= 1
 
 
 # ── Phase 7: Barcode & Product System ─────────────────────────
@@ -1112,6 +1114,119 @@ def test_answer_question_no_analysis(client, auth_headers):
 def test_answer_question_not_found(client, auth_headers):
     """Question on non-existent scan should fail."""
     res = client.post("/api/v1/explanations/question?scan_id=nonexistent-id&question=test", headers=auth_headers)
+    assert res.status_code == 404
+
+
+# ── Phase 16: Scan History ──────────────────────────
+
+def test_list_scans_pagination(client, auth_headers):
+    """List scans with cursor-based pagination."""
+    # Register a dedicated user for this test to avoid scan pollution
+    client.post("/api/v1/auth/register", json={
+        "email": "pagination_test@nutrilens.dev", "password": "password123",
+    })
+    res = client.post("/api/v1/auth/login", json={
+        "email": "pagination_test@nutrilens.dev", "password": "password123",
+    })
+    token = res.json()["data"]["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Create multiple scans
+    for i in range(5):
+        res = client.post("/api/v1/scans", headers=headers, json={"input_type": "image"})
+        assert res.status_code == 200
+
+    # First page
+    res = client.get("/api/v1/scans?limit=3", headers=headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert len(data["scans"]) == 3
+    assert data["has_more"] is True
+    assert data["next_cursor"] is not None
+
+    # Second page using cursor
+    res = client.get(f"/api/v1/scans?limit=3&cursor={data['next_cursor']}", headers=headers)
+    assert res.status_code == 200
+    data2 = res.json()["data"]
+    assert len(data2["scans"]) == 2  # only 2 left
+    assert data2["has_more"] is False
+
+
+def test_list_scans_status_filter(client, auth_headers):
+    """List scans filtered by status."""
+    res = client.get("/api/v1/scans?status=pending", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert isinstance(data["scans"], list)
+
+
+def test_list_scans_date_filter(client, auth_headers):
+    """List scans filtered by date."""
+    from datetime import datetime, timezone, timedelta
+    today = datetime.now(timezone.utc).date().isoformat()
+    res = client.get(f"/api/v1/scans?date_from={today}", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert isinstance(data["scans"], list)
+
+
+def test_get_scan_with_analysis(client, auth_headers):
+    """GET /scans/{id} includes analysis_result."""
+    # Create scan, analyze it
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/scans/{scan_id}/analyze", headers=auth_headers)
+    assert res.status_code == 200
+
+    # Get scan with analysis
+    res = client.get(f"/api/v1/scans/{scan_id}", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert "analysis_result" in data
+    assert data["analysis_result"] is not None
+    assert "overall_score" in data["analysis_result"]
+
+
+def test_delete_scan(client, auth_headers):
+    """DELETE /scans/{id} removes scan."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    # Delete
+    res = client.delete(f"/api/v1/scans/{scan_id}", headers=auth_headers)
+    assert res.status_code == 200
+    assert res.json()["data"]["message"] == "Scan deleted successfully."
+
+    # Verify scan is gone
+    res = client.get(f"/api/v1/scans/{scan_id}", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_delete_scan_not_found(client, auth_headers):
+    """Delete non-existent scan should fail."""
+    res = client.delete("/api/v1/scans/nonexistent-id", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_delete_scan_cascade(client, auth_headers):
+    """Deleting a scan cascades to analysis results."""
+    # Create scan, analyze it, then delete
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/scans/{scan_id}/analyze", headers=auth_headers)
+    assert res.status_code == 200
+
+    # Delete scan
+    res = client.delete(f"/api/v1/scans/{scan_id}", headers=auth_headers)
+    assert res.status_code == 200
+
+    # Verify analysis result is also gone
+    res = client.get(f"/api/v1/scans/{scan_id}/analysis", headers=auth_headers)
     assert res.status_code == 404
 
 
