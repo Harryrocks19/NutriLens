@@ -1,8 +1,53 @@
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError, BarcodeInvalidError, ProductNotFoundError, ForbiddenError
+from app.core.exceptions import (
+    NotFoundError,
+    BarcodeInvalidError,
+    ProductNotFoundError,
+    ForbiddenError,
+)
 from app.repositories.product_repository import ProductRepository
-from app.schemas.product import ProductCreate, ProductRead, ProductUpdate, NutritionRead, ProductIngredientRead, IngredientRead
+from app.schemas.product import (
+    ProductCreate,
+    ProductRead,
+    ProductUpdate,
+    NutritionRead,
+    ProductIngredientRead,
+    IngredientRead,
+    ProductSourceRead,
+)
+
+
+def _validate_barcode(barcode: str) -> None:
+    """Validate barcode format: EAN-13, EAN-8, or UPC-A with check digit."""
+    if not barcode or not barcode.isdigit():
+        raise BarcodeInvalidError("Barcode must contain only digits.")
+
+    length = len(barcode)
+    digits = [int(d) for d in barcode]
+
+    if length == 13:
+        # EAN-13: odd positions (1-indexed from left) ×1, even ×3, check digit is last
+        total = sum(digits[i] * (1 if i % 2 == 0 else 3) for i in range(12))
+        check = (10 - (total % 10)) % 10
+        if check != digits[12]:
+            raise BarcodeInvalidError("Invalid EAN-13 check digit.")
+    elif length == 8:
+        # EAN-8: odd positions ×3, even ×1, check digit is last
+        total = sum(digits[i] * (3 if i % 2 == 0 else 1) for i in range(7))
+        check = (10 - (total % 10)) % 10
+        if check != digits[7]:
+            raise BarcodeInvalidError("Invalid EAN-8 check digit.")
+    elif length == 12:
+        # UPC-A: odd positions ×1, even ×3, check digit is last
+        total = sum(digits[i] * (1 if i % 2 == 0 else 3) for i in range(11))
+        check = (10 - (total % 10)) % 10
+        if check != digits[11]:
+            raise BarcodeInvalidError("Invalid UPC-A check digit.")
+    else:
+        raise BarcodeInvalidError(
+            "Barcode must be 8 (EAN-8), 12 (UPC-A), or 13 (EAN-13) digits."
+        )
 
 
 class ProductService:
@@ -10,8 +55,7 @@ class ProductService:
         self.repo = ProductRepository(db)
 
     def get_by_barcode(self, barcode: str) -> ProductRead:
-        if not barcode or len(barcode) < 4:
-            raise BarcodeInvalidError("Barcode must be at least 4 characters.")
+        _validate_barcode(barcode)
         product = self.repo.get_by_barcode(barcode)
         if not product:
             raise ProductNotFoundError(f"No product found for barcode '{barcode}'.")
@@ -30,6 +74,13 @@ class ProductService:
     def create(self, data: ProductCreate, is_admin: bool) -> ProductRead:
         if not is_admin:
             raise ForbiddenError("Admin access required.")
+        if data.barcode:
+            _validate_barcode(data.barcode)
+            existing = self.repo.get_by_barcode(data.barcode)
+            if existing:
+                raise BarcodeInvalidError(
+                    f"Barcode '{data.barcode}' already exists."
+                )
         product = self.repo.create(
             barcode=data.barcode,
             brand=data.brand,
@@ -68,3 +119,8 @@ class ProductService:
             )
             for pi in product.product_ingredients
         ]
+
+    def get_sources(self, product_id: str) -> list[ProductSourceRead]:
+        self.get_by_id(product_id)  # raises if not found
+        sources = self.repo.get_sources(product_id)
+        return [ProductSourceRead.model_validate(s) for s in sources]

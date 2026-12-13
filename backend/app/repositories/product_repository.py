@@ -43,3 +43,12 @@ class ProductRepository:
             .filter(NutritionFacts.product_id == product_id)
             .first()
         )
+
+    def get_sources(self, product_id: str) -> list:
+        from app.models.product import ProductSource
+
+        return (
+            self.db.query(ProductSource)
+            .filter(ProductSource.product_id == product_id)
+            .all()
+        )

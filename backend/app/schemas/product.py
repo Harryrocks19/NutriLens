@@ -67,3 +67,12 @@ class ProductUpdate(BaseModel):
     name: str | None = None
     category_id: str | None = None
     status: str | None = None
+
+
+class ProductSourceRead(BaseModel):
+    id: str
+    source_type: str
+    source_ref: str | None
+    captured_at: str | None
+    verified_at: str | None
+    model_config = {"from_attributes": True}

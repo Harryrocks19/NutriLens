@@ -3,7 +3,7 @@ from fastapi import APIRouter, Query, UploadFile, File
 from app.core.dependencies import CurrentUserId, DbSession
 from app.core.responses import success
 from app.repositories.user_repository import UserRepository
-from app.schemas.product import ProductCreate, ProductUpdate
+from app.schemas.product import ProductCreate, ProductUpdate, ProductSourceRead
 from app.services.product_service import ProductService
 
 router = APIRouter(prefix="/products", tags=["products"])
@@ -44,6 +44,12 @@ def get_nutrition(product_id: str, db: DbSession, user_id: CurrentUserId):
 def get_ingredients(product_id: str, db: DbSession, user_id: CurrentUserId):
     items = ProductService(db).get_ingredients(product_id)
     return success([i.model_dump() for i in items])
+
+
+@router.get("/{product_id}/sources", summary="Get product provenance sources")
+def get_sources(product_id: str, db: DbSession, user_id: CurrentUserId):
+    sources = ProductService(db).get_sources(product_id)
+    return success([ProductSourceRead.model_validate(s).model_dump() for s in sources])
 
 
 @router.post("", summary="Create product (admin)")
