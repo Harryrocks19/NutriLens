@@ -6,11 +6,52 @@ import '../../core/api/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/router.dart';
 
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen> {
+  bool _loading = false;
+  List<Map<String, dynamic>> _recentScans = [];
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRecentScans();
+  }
+
+  Future<void> _loadRecentScans() async {
+    setState(() => _loading = true);
+    final repo = ref.read(ocrRepositoryProvider);
+    if (repo == null) {
+      setState(() {
+        _loading = false;
+        _error = 'Not authenticated.';
+      });
+      return;
+    }
+    try {
+      final res = await repo.getScans(limit: 5);
+      if (!mounted) return;
+      setState(() {
+        _recentScans = List<Map<String, dynamic>>.from(res['data']['scans'] ?? []);
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final profile = ref.watch(userProfileProvider);
     final greeting = profile.name.isNotEmpty ? 'Hi, ${profile.name}!' : 'Welcome!';
 
@@ -53,7 +94,13 @@ class HomeScreen extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 8),
-            const _RecentScansPlaceholder(),
+            _error != null
+                ? _ErrorMessage(message: _error!)
+                : _loading
+                    ? const _RecentScansLoading()
+                    : _recentScans.isEmpty
+                        ? const _RecentScansEmpty()
+                        : _RecentScansList(scans: _recentScans),
           ],
         ),
       ),
@@ -148,8 +195,111 @@ class _ProfileSummaryCard extends StatelessWidget {
   }
 }
 
-class _RecentScansPlaceholder extends StatelessWidget {
-  const _RecentScansPlaceholder();
+class _RecentScansList extends StatelessWidget {
+  const _RecentScansList({required this.scans});
+  final List<Map<String, dynamic>> scans;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: scans.map((scan) => _RecentScanItem(scan: scan)).toList(),
+    );
+  }
+}
+
+class _RecentScanItem extends StatelessWidget {
+  const _RecentScanItem({required this.scan});
+  final Map<String, dynamic> scan;
+
+  @override
+  Widget build(BuildContext context) {
+    final analysis = scan['analysis_result'];
+    final score = analysis?['overall_score'];
+    final actionLabel = analysis?['action_label'];
+    final createdAt = scan['created_at'] ?? '';
+    final productName = scan['ocr_product_name'] ?? 'Untitled Scan';
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: AppColors.primary.withAlpha(100),
+          child: const Icon(Icons.receipt_long, color: AppColors.primary),
+        ),
+        title: Text(productName,
+            style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_formatDate(createdAt),
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+            if (score != null)
+              Text('Score: $score/100',
+                  style: TextStyle(fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: _scoreColor(score))),
+          ],
+        ),
+        trailing: actionLabel != null
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: _actionColor(actionLabel).withAlpha(30),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: _actionColor(actionLabel).withAlpha(100)),
+                ),
+                child: Text(actionLabel,
+                    style: TextStyle(fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: _actionColor(actionLabel))),
+              )
+            : null,
+        onTap: () {
+          context.go('/history-detail?scanId=${scan['id']}');
+        },
+      ),
+    );
+  }
+
+  String _formatDate(String? isoString) {
+    if (isoString == null || isoString.isEmpty) return 'Unknown date';
+    try {
+      final date = DateTime.parse(isoString);
+      return '${date.day}/${date.month}/${date.year} ${date.hour}:${date.minute.toString().padLeft(2, '0')}';
+    } catch (_) {
+      return isoString;
+    }
+  }
+
+  Color _scoreColor(dynamic score) {
+    final s = (score as num).toDouble();
+    if (s >= 70) return AppColors.scoreGood;
+    if (s >= 40) return AppColors.scoreMedium;
+    return AppColors.scorePoor;
+  }
+
+  Color _actionColor(String label) {
+    switch (label) {
+      case 'Better Choice': return AppColors.scoreGood;
+      case 'Occasional Choice': return AppColors.scoreMedium;
+      case 'Not a Good Match': return AppColors.scorePoor;
+      default: return AppColors.textSecondary;
+    }
+  }
+}
+
+class _RecentScansLoading extends StatelessWidget {
+  const _RecentScansLoading();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(child: CircularProgressIndicator());
+  }
+}
+
+class _RecentScansEmpty extends StatelessWidget {
+  const _RecentScansEmpty();
 
   @override
   Widget build(BuildContext context) {
@@ -172,6 +322,28 @@ class _RecentScansPlaceholder extends StatelessWidget {
           Text('Your scan history will appear here.',
               style: TextStyle(fontSize: 13, color: Colors.grey[400])),
         ],
+      ),
+    );
+  }
+}
+
+class _ErrorMessage extends StatelessWidget {
+  const _ErrorMessage({required this.message});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.error.withAlpha(30),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.error.withAlpha(100)),
+      ),
+      child: Text(
+        message,
+        style: TextStyle(color: AppColors.error, fontSize: 13),
       ),
     );
   }

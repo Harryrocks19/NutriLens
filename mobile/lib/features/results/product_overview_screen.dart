@@ -84,7 +84,7 @@ class _ProductOverviewScreenState extends ConsumerState<ProductOverviewScreen> {
             const SizedBox(height: 16),
             Text(_error!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: AppColors.error)),
+                style: TextStyle(color: AppColors.error)),
             const SizedBox(height: 16),
             FilledButton(onPressed: _loadProduct,
                 child: const Text('Retry')),
@@ -310,7 +310,7 @@ class _ProductOverviewScreenState extends ConsumerState<ProductOverviewScreen> {
                                         color: Colors.orange[800])),
                               ),
                             ],
-                          ),
+                          ]),
                           if (ing.function != null)
                             Text(ing.function!,
                                 style: TextStyle(fontSize: 12,
@@ -383,7 +383,7 @@ class _ProductOverviewScreenState extends ConsumerState<ProductOverviewScreen> {
         children: [
           Text(label, style: TextStyle(fontSize: 13,
               color: AppColors.textSecondary)),
-          Text(value, style: const TextStyle(fontSize: 13,
+          Text(value, style: TextStyle(fontSize: 13,
               fontWeight: FontWeight.w600,
               color: AppColors.textPrimary)),
         ],

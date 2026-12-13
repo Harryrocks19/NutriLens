@@ -124,6 +124,13 @@ class OcrRepository {
     final response = await _client.get('/api/v1/scans/$scanId');
     return response;
   }
+
+  Future<Map<String, dynamic>> getPersonalSuitability(String productId) async {
+    final response = await _client.get(
+      '/api/v1/personalization/suitability?product_id=$productId',
+    );
+    return response;
+  }
 }
 
 class MultipartFile {

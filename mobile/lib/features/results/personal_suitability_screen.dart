@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../core/api/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/score_gauge.dart';
 
 class PersonalSuitabilityScreen extends ConsumerStatefulWidget {
   final String productId;
@@ -62,12 +62,12 @@ class _PersonalSuitabilityScreenState extends ConsumerState<PersonalSuitabilityS
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.error_outline,
+                      Icon(Icons.error_outline,
                           size: 64, color: AppColors.error),
                       const SizedBox(height: 16),
                       Text(_error!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: AppColors.error)),
+                          style: TextStyle(color: AppColors.error)),
                       const SizedBox(height: 16),
                       FilledButton(onPressed: _loadSuitability,
                           child: const Text('Retry')),
@@ -103,20 +103,18 @@ class _PersonalSuitabilityScreenState extends ConsumerState<PersonalSuitabilityS
                           if (_suitability!['reasons'] != null &&
                               (_suitability!['reasons'] as List).isNotEmpty)
                             ...(_suitability!['reasons'] as List)
-                                .map((r) => _ReasonCard(
+                                .map((r) => _reasonCard(
                                       code: r['reason_code'] ?? '',
                                       message: r['message'] ?? '',
                                       severity: r['severity'] ?? 'medium',
-                                    ))
-                                .toList(),
+                                    )),
                         ],
                       ),
                     ),
-                  ),
     );
   }
 
-  Widget _ReasonCard({
+  Widget _reasonCard({
     required String code,
     required String message,
     required String severity,
@@ -147,7 +145,7 @@ class _PersonalSuitabilityScreenState extends ConsumerState<PersonalSuitabilityS
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(code,
-                    style: const TextStyle(fontSize: 14,
+                    style: TextStyle(fontSize: 14,
                         fontWeight: FontWeight.w600,
                         color: AppColors.textPrimary)),
                 const SizedBox(height: 4),

@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../core/api/providers.dart';
 import '../../core/models/product.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/utils/router.dart';
 
 class NutritionScreen extends ConsumerStatefulWidget {
   final String productId;
@@ -65,12 +63,12 @@ class _NutritionScreenState extends ConsumerState<NutritionScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.error_outline,
+                      Icon(Icons.error_outline,
                           size: 64, color: AppColors.error),
                       const SizedBox(height: 16),
                       Text(_error!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: AppColors.error)),
+                          style: TextStyle(color: AppColors.error)),
                       const SizedBox(height: 16),
                       FilledButton(onPressed: _loadNutrition,
                           child: const Text('Retry')),
@@ -114,51 +112,50 @@ class _NutritionScreenState extends ConsumerState<NutritionScreen> {
                             ],
                           ),
                           const SizedBox(height: 24),
-                          _NutritionRow('Energy',
+                          _nutritionRow('Energy',
                               '${_nutrition!.energyKcal?.toStringAsFixed(0)} kcal',
                               _getTrafficLight('energy',
                                   _nutrition!.energyKcal ?? 0)),
                           const SizedBox(height: 8),
-                          _NutritionRow('Total Fat',
+                          _nutritionRow('Total Fat',
                               '${_nutrition!.totalFatG?.toStringAsFixed(1)} g',
                               _getTrafficLight('totalFat',
                                   _nutrition!.totalFatG ?? 0)),
                           const SizedBox(height: 6),
-                          _NutritionRow('Saturated Fat',
-                              '${n.saturatedFatG!.toStringAsFixed(1)} g',
-                              _getTrafficLight('satFat', n.saturatedFatG!)),
+                          _nutritionRow('Saturated Fat',
+                              '${_nutrition!.saturatedFatG!.toStringAsFixed(1)} g',
+                              _getTrafficLight('satFat', _nutrition!.saturatedFatG!)),
                           const SizedBox(height: 6),
-                          _NutritionRow('Trans Fat',
-                              '${n.transFatG?.toStringAsFixed(1)} g',
+                          _nutritionRow('Trans Fat',
+                              '${_nutrition!.transFatG?.toStringAsFixed(1)} g',
                               null),
                           const SizedBox(height: 6),
-                          _NutritionRow('Total Carbs',
-                              '${n.totalCarbsG!.toStringAsFixed(1)} g',
-                              _getTrafficLight('totalCarbs', n.totalCarbsG!)),
+                          _nutritionRow('Total Carbs',
+                              '${_nutrition!.totalCarbsG!.toStringAsFixed(1)} g',
+                              _getTrafficLight('totalCarbs', _nutrition!.totalCarbsG!)),
                           const SizedBox(height: 6),
-                          _NutritionRow('Sugar',
-                              '${n.sugarG!.toStringAsFixed(1)} g',
-                              _getTrafficLight('sugar', n.sugarG!)),
+                          _nutritionRow('Sugar',
+                              '${_nutrition!.sugarG!.toStringAsFixed(1)} g',
+                              _getTrafficLight('sugar', _nutrition!.sugarG!)),
                           const SizedBox(height: 6),
-                          _NutritionRow('Dietary Fibre',
-                              '${n.dietaryFibreG!.toStringAsFixed(1)} g',
-                              _getTrafficLight('fibre', n.dietaryFibreG!)),
+                          _nutritionRow('Dietary Fibre',
+                              '${_nutrition!.dietaryFibreG!.toStringAsFixed(1)} g',
+                              _getTrafficLight('fibre', _nutrition!.dietaryFibreG!)),
                           const SizedBox(height: 6),
-                          _NutritionRow('Protein',
-                              '${n.proteinG!.toStringAsFixed(1)} g',
-                              _getTrafficLight('protein', n.proteinG!)),
+                          _nutritionRow('Protein',
+                              '${_nutrition!.proteinG!.toStringAsFixed(1)} g',
+                              _getTrafficLight('protein', _nutrition!.proteinG!)),
                           const SizedBox(height: 6),
-                          _NutritionRow('Sodium',
-                              '${n.sodiumMg!.toStringAsFixed(0)} mg',
-                              _getTrafficLight('sodium', n.sodiumMg!)),
+                          _nutritionRow('Sodium',
+                              '${_nutrition!.sodiumMg!.toStringAsFixed(0)} mg',
+                              _getTrafficLight('sodium', _nutrition!.sodiumMg!)),
                         ],
                       ),
                     ),
-                  ),
     );
   }
 
-  Widget _NutritionRow(String label, String value, Color? color) {
+  Widget _nutritionRow(String label, String value, Color? color) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -166,7 +163,7 @@ class _NutritionScreenState extends ConsumerState<NutritionScreen> {
         children: [
           Text(label, style: TextStyle(fontSize: 14,
               color: AppColors.textSecondary)),
-          Text(value, style: const TextStyle(fontSize: 14,
+          Text(value, style: TextStyle(fontSize: 14,
               fontWeight: FontWeight.w600,
               color: AppColors.textPrimary)),
           if (color != null)
