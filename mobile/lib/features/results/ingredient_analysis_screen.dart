@@ -126,7 +126,7 @@ class _IngredientAnalysisScreenState extends ConsumerState<IngredientAnalysisScr
                           child: IngredientCard(
                             ingredient: ingredient,
                             onTap: () {
-                              context.go('/ingredient-detail?id=${ingredient.id}');
+                              context.go('/result?scanId=${widget.scanId}');
                             },
                           ),
                         );

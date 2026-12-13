@@ -15,6 +15,8 @@ import '../../features/profile/profile_screen.dart';
 import '../../features/results/ocr_review_screen.dart';
 import '../../features/results/ingredient_analysis_screen.dart';
 import '../../features/results/ingredient_detail_screen.dart';
+import '../../features/results/result_screen.dart';
+import '../../features/results/why_screen.dart';
 import '../../shared/widgets/app_shell.dart';
 
 class Routes {
@@ -30,6 +32,8 @@ class Routes {
   static const ocrReview = '/ocr-review';
   static const ingredientDetail = '/ingredient-detail';
   static const ingredientAnalysis = '/ingredient-analysis';
+  static const result = '/result';
+  static const why = '/why';
   static const history = '/history';
   static const profile = '/profile';
 }
@@ -116,6 +120,32 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final scanId = state.uri.queryParameters['scanId'] ?? '';
           return IngredientAnalysisScreen(scanId: scanId);
+        },
+      ),
+      GoRoute(
+        path: Routes.result,
+        builder: (context, state) {
+          final scanId = state.uri.queryParameters['scanId'] ?? '';
+          return ResultScreen(scanId: scanId);
+        },
+      ),
+      GoRoute(
+        path: Routes.why,
+        builder: (context, state) {
+          final reasonsParam = state.uri.queryParameters['reasons'] ?? '';
+          final reasons = <Map<String, dynamic>>[];
+          if (reasonsParam.isNotEmpty) {
+            for (final r in reasonsParam.split('|||')) {
+              final parts = r.split(':');
+              if (parts.length >= 2) {
+                reasons.add({
+                  'reason_code': parts[0],
+                  'explanation': parts[1],
+                });
+              }
+            }
+          }
+          return WhyScreen(reasons: reasons);
         },
       ),
       ShellRoute(

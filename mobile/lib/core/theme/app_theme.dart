@@ -23,6 +23,11 @@ class AppColors {
   static const surface = Color(0xFFFAFAFA);
   static const background = Color(0xFFF5F5F5);
   static const onPrimary = Colors.white;
+
+  // Text colours
+  static const textPrimary = Color(0xFF1B1B1B);
+  static const textSecondary = Color(0xFF6B6B6B);
+  static const textSurface = Color(0xFF1B1B1B);
 }
 
 // ── Theme ────────────────────────────────────────────────────

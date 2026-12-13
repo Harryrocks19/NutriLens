@@ -4,6 +4,7 @@ from app.core.dependencies import CurrentUserId, DbSession
 from app.core.responses import success
 from app.schemas.scan import ExtractedFieldsUpdate, ScanCreate
 from app.services.scan_service import ScanService
+from app.services.scoring_service import ScoringService
 
 router = APIRouter(prefix="/scans", tags=["scans"])
 
@@ -66,4 +67,4 @@ def analyze(scan_id: str, user_id: CurrentUserId, db: DbSession):
 
 @router.get("/{scan_id}/analysis", summary="Get analysis result")
 def get_analysis(scan_id: str, user_id: CurrentUserId, db: DbSession):
-    return success(ScanService(db).get_analysis(user_id, scan_id).model_dump())
+    return success(ScoringService(db).get_analysis_result(user_id, scan_id))

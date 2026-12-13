@@ -46,6 +46,16 @@ class OcrRepository {
     final response = await _client.post('/api/v1/scans/$scanId/normalize-ingredients', {});
     return response;
   }
+
+  Future<Map<String, dynamic>> analyzeScan(String scanId) async {
+    final response = await _client.post('/api/v1/scans/$scanId/analyze', {});
+    return response;
+  }
+
+  Future<Map<String, dynamic>> getAnalysis(String scanId) async {
+    final response = await _client.get('/api/v1/scans/$scanId/analysis');
+    return response;
+  }
 }
 
 class MultipartFile {

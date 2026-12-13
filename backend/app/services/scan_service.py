@@ -226,24 +226,22 @@ class ScanService:
         return ScanRead.model_validate(scan)
 
     def analyze(self, user_id: str, scan_id: str) -> AnalysisRead:
-        """
-        Analysis stub — creates a placeholder AnalysisResult.
-        Real scoring engine is in Phase 12.
-        """
-        scan = self._get_owned(user_id, scan_id)
-        if scan.status not in ("fields_confirmed", "image_uploaded", "ocr_pending"):
-            if not scan.barcode and not scan.raw_ocr_text:
-                raise InsufficientDataError("Scan has no data to analyze.")
-        result = AnalysisResult(
-            scan_id=scan_id,
-            confidence=0.0,
-            action_label="pending",
+        """Run real scoring engine on a scan (Phase 12)."""
+        from app.services.scoring_service import ScoringService
+        result = ScoringService(self.db).analyze_scan(user_id, scan_id)
+
+        return AnalysisRead(
+            id=result["analysis_result_id"],
+            scan_id=result["scan_id"],
+            methodology_version_id=result.get("methodology_version_id"),
+            ingredient_score=result["ingredient_score"],
+            nutrition_score=result["nutrition_score"],
+            suitability_score=result["suitability_score"],
+            overall_score=result["overall_score"],
+            action_label=result["action_label"],
+            confidence=result["confidence"],
+            reasons=result.get("reasons", []),
         )
-        self.db.add(result)
-        scan.status = "analysis_pending"
-        self.db.commit()
-        self.db.refresh(result)
-        return AnalysisRead.model_validate(result)
 
     def get_analysis(self, user_id: str, scan_id: str) -> AnalysisRead:
         self._get_owned(user_id, scan_id)

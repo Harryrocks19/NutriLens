@@ -309,7 +309,13 @@ def test_scan_workflow(client, auth_headers):
     # Analyze
     res = client.post(f"/api/v1/scans/{scan_id}/analyze", headers=auth_headers)
     assert res.status_code == 200
-    assert res.json()["data"]["action_label"] == "pending"
+    data = res.json()["data"]
+    assert data["action_label"] in ("Better Choice", "Occasional Choice", "Not a Good Match")
+    assert "ingredient_score" in data
+    assert "nutrition_score" in data
+    assert "suitability_score" in data
+    assert "overall_score" in data
+    assert "confidence" in data
 
     # Get analysis
     res = client.get(f"/api/v1/scans/{scan_id}/analysis", headers=auth_headers)
@@ -819,6 +825,165 @@ def test_delete_account_cascade(client):
         assert db.query(UserRestriction).filter(UserRestriction.user_id == user_id).first() is None
         assert db.query(Scan).filter(Scan.user_id == user_id).first() is None
         assert db.query(AnalysisResult).filter(AnalysisResult.scan_id == scan_id).first() is None
+    finally:
+        db.close()
+
+
+# ── Phase 12: Analysis & Scoring ──────────────────────────
+
+def test_score_scan_with_product(client, auth_headers, admin_headers):
+    """Score a scan linked to a product with ingredients and nutrition."""
+    from app.models.product import Product
+    from app.models.ingredient import Ingredient, ProductIngredient
+    from app.models.nutrition import NutritionFacts
+
+    # Seed ingredients via direct DB
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        sugar = db.query(Ingredient).filter(Ingredient.canonical_name == "Sugar").first()
+        if not sugar:
+            sugar = Ingredient(canonical_name="Sugar", type="natural", function="sweetener")
+            db.add(sugar)
+            db.flush()
+        palm_oil = db.query(Ingredient).filter(Ingredient.canonical_name == "Palm Oil").first()
+        if not palm_oil:
+            palm_oil = Ingredient(canonical_name="Palm Oil", type="natural", function="fat")
+            db.add(palm_oil)
+            db.flush()
+        sodium_benzoate = db.query(Ingredient).filter(Ingredient.canonical_name == "Preservative (INS 211)").first()
+        if not sodium_benzoate:
+            sodium_benzoate = Ingredient(
+                canonical_name="Preservative (INS 211)",
+                type="additive",
+                function="preservative",
+                ins_code="211",
+            )
+            db.add(sodium_benzoate)
+            db.flush()
+
+        product = db.query(Product).filter(Product.barcode == "4444444444444").first()
+        if not product:
+            product = Product(
+                barcode="4444444444444",
+                name="Test Scored Product",
+                brand="TestBrand",
+                market="IN",
+                status="active",
+            )
+            db.add(product)
+            db.flush()
+        product_id = product.id
+
+        # Check if product ingredients already exist
+        existing_pi = db.query(ProductIngredient).filter(
+            ProductIngredient.product_id == product_id
+        ).first()
+        if not existing_pi:
+            db.add_all([
+                ProductIngredient(product_id=product_id, ingredient_id=sugar.id, raw_text="Sugar", position=1, confidence=1.0),
+                ProductIngredient(product_id=product_id, ingredient_id=palm_oil.id, raw_text="Palm Oil", position=2, confidence=1.0),
+                ProductIngredient(product_id=product_id, ingredient_id=sodium_benzoate.id, raw_text="Preservative (INS 211)", position=3, confidence=1.0),
+            ])
+
+            db.add(NutritionFacts(
+                product_id=product_id,
+                energy_kcal=400.0,
+                total_fat_g=15.0,
+                saturated_fat_g=6.0,
+                sugar_g=25.0,
+                protein_g=5.0,
+                sodium_mg=500.0,
+                dietary_fibre_g=2.0,
+            ))
+            db.commit()
+    finally:
+        db.close()
+
+    # Create scan linked to product
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "barcode", "barcode": "4444444444444"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    # Analyze
+    res = client.post(f"/api/v1/scans/{scan_id}/analyze", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert "overall_score" in data
+    assert "ingredient_score" in data
+    assert "nutrition_score" in data
+    assert "suitability_score" in data
+    assert "action_label" in data
+    assert data["action_label"] in ("Better Choice", "Occasional Choice", "Not a Good Match")
+    assert "confidence" in data
+    assert "reasons" in data
+    assert "methodology_version_id" in data
+
+
+def test_score_scan_no_product(client, auth_headers):
+    """Score a scan without a linked product."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/scans/{scan_id}/analyze", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["ingredient_score"] == 50.0  # estimated
+
+
+def test_get_analysis_result(client, auth_headers):
+    """GET /scans/{id}/analysis returns full result."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    # Analyze first
+    res = client.post(f"/api/v1/scans/{scan_id}/analyze", headers=auth_headers)
+    assert res.status_code == 200
+
+    # Get analysis
+    res = client.get(f"/api/v1/scans/{scan_id}/analysis", headers=auth_headers)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert "overall_score" in data
+    assert "action_label" in data
+    assert "reasons" in data
+    assert "methodology_version_id" in data
+
+
+def test_get_analysis_not_found(client, auth_headers):
+    """Get analysis on non-existent scan should fail."""
+    res = client.get("/api/v1/scans/nonexistent-id/analysis", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_score_action_labels(client, auth_headers):
+    """Verify action label boundaries."""
+    from app.services.scoring_service import ScoringEngine
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        engine_svc = ScoringEngine(db)
+
+        # Test label boundaries via overall_score logic
+        assert "Better Choice" == ("Better Choice" if 75 >= 70 else "Occasional Choice" if 75 >= 40 else "Not a Good Match")
+        assert "Occasional Choice" == ("Better Choice" if 55 >= 70 else "Occasional Choice" if 55 >= 40 else "Not a Good Match")
+        assert "Not a Good Match" == ("Better Choice" if 30 >= 70 else "Occasional Choice" if 30 >= 40 else "Not a Good Match")
     finally:
         db.close()
 

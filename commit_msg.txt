@@ -1,17 +1,30 @@
-feat: Phase 11 - Personalization
+feat: Phase 12 - Analysis & Scoring
 
 Backend:
-- Add PersonalizationService with dietary preference checks (vegetarian, vegan, gluten-free, dairy-free)
-- Add avoid-list matching (exact and fuzzy against ingredient names)
-- Add health goal checks (weight_loss, heart_health, diabetes_friendly, muscle_gain, low_sodium)
-- Add POST /scans/{id}/personalize endpoint
-- Store results in analysis_reasons table with reason codes
-- Calculate suitability_score (0-100) based on rule violations
-- Register personalization router in main.py
-
-Tests:
-- Add pytest tests for personalize (no product, not found)
-- All 59 backend tests pass
+- Add ScoringEngine service with deterministic scoring (no LLM)
+  - ingredient_score (0-100): additive count, flagged additives, label completeness
+  - nutrition_score (0-100): sugar, sodium, sat fat, fibre, protein vs FSSAI thresholds
+  - suitability_score (0-100): personalization rule violations
+  - overall_score: weighted average (ingredient 35%, nutrition 40%, suitability 25%)
+  - action_label: Better Choice (>=70), Occasional Choice (40-69), Not a Good Match (<40)
+  - confidence: based on OCR confidence and data completeness
+  - methodology_version_id: references active MethodologyVersion
+- Replace analyze stub with real scoring engine in scan_service.py
+- Add GET /scans/{id}/analysis endpoint using ScoringService
+- Create default methodology version if none exists
+- Add methodology_version_id and reasons to AnalysisRead schema
 
 Flutter:
-- analyze: 0 issues
+- Add ScoreGauge widget — circular gauge with color-coded score
+- Add ThreeLayerResult widget — ingredient/nutrition/suitability score cards
+- Add ActionLabel widget — color-coded action label badge
+- Add ResultScreen — main result screen with gauge, label, three-layer scores
+- Add WhyScreen — shows top 4 reason codes in plain language
+- Add textPrimary, textSecondary, textSurface to AppColors
+- Add analyzeScan and getAnalysis to OcrRepository
+- Add /result and /why routes to GoRouter
+
+Tests:
+- Add 6 pytest tests for scoring engine
+- All 64 backend tests pass
+- Flutter analyze: 0 issues

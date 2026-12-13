@@ -82,7 +82,7 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
         'nutrition_raw': _ocrData?['ocr_nutrition_raw'],
       });
       if (!mounted) return;
-      context.go('/ingredient-analysis?scanId=${widget.scanId}');
+      context.go('/result?scanId=${widget.scanId}');
     } catch (e) {
       setState(() {
         _loading = false;
