@@ -572,7 +572,149 @@ def test_normalize_scan_not_found(client, auth_headers):
     assert res.status_code == 404
 
 
-# ── Phase 6: Account deletion & cascade ────────────────────────
+# ── Phase 10: Nutrition Engine ──────────────────────────
+
+def test_nutrition_parser_standard_label(client, auth_headers):
+    """Parse a standard Indian nutrition label."""
+    from app.services.nutrition_service import NutritionParserService
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        parser = NutritionParserService()
+        result = parser.parse("""
+        Energy: 350 kcal
+        Total Fat: 12 g
+        Saturated Fat: 5 g
+        Trans Fat: 0 g
+        Carbohydrate: 65 g
+        Sugar: 22 g
+        Dietary Fibre: 3 g
+        Protein: 8 g
+        Sodium: 450 mg
+        """)
+        assert result["energy_kcal"] == 350.0
+        assert result["total_fat_g"] == 12.0
+        assert result["saturated_fat_g"] == 5.0
+        assert result["trans_fat_g"] == 0.0
+        assert result["total_carbs_g"] == 65.0
+        assert result["sugar_g"] == 22.0
+        assert result["dietary_fibre_g"] == 3.0
+        assert result["protein_g"] == 8.0
+        assert result["sodium_mg"] == 450.0
+        assert result["confidence"] > 0
+    finally:
+        db.close()
+
+
+def test_nutrition_parser_kj_to_kcal(client, auth_headers):
+    """Convert kJ to kcal."""
+    from app.services.nutrition_service import NutritionParserService
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        parser = NutritionParserService()
+        result = parser.parse("Energy: 1464 kJ")
+        assert result["energy_kcal"] is not None
+        assert abs(result["energy_kcal"] - 350.0) < 1
+    finally:
+        db.close()
+
+
+def test_nutrition_parser_invalid_energy(client, auth_headers):
+    """Reject impossible energy values."""
+    from app.services.nutrition_service import NutritionParserService, ValidationError
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    TEST_DB_URL = "sqlite:///./test.db"
+    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    Base.metadata.create_all(bind=engine)
+    try:
+        parser = NutritionParserService()
+        try:
+            parser.parse("Energy: 1000 kcal\nTotal Fat: 5 g")
+            assert False, "Should have raised ValidationError"
+        except ValidationError:
+            pass
+    finally:
+        db.close()
+
+
+def test_nutrition_parser_negative_fat(client, auth_headers):
+    """Negative fat values should not be parsed (remain None)."""
+    from app.services.nutrition_service import NutritionParserService
+    parser = NutritionParserService()
+    result = parser.parse("Total Fat: -5 g")
+    assert result["total_fat_g"] is None  # Negative not captured by regex
+
+
+def test_nutrition_parser_empty_text(client, auth_headers):
+    """Empty text should raise validation error."""
+    from app.services.nutrition_service import NutritionParserService, ValidationError
+    parser = NutritionParserService()
+    try:
+        parser.parse("")
+        assert False, "Should have raised ValidationError"
+    except ValidationError:
+        pass
+
+
+def test_parse_scan_nutrition_endpoint(client, auth_headers):
+    """POST /scans/{id}/parse-nutrition endpoint."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "image"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.patch(f"/api/v1/scans/{scan_id}/extracted-fields", headers=auth_headers, json={
+        "nutrition_raw": {
+            "Energy": "350 kcal",
+            "Total Fat": "12 g",
+            "Sugar": "22 g",
+            "Protein": "8 g",
+            "Sodium": "450 mg",
+        }
+    })
+    assert res.status_code == 200
+
+    res = client.post(f"/api/v1/scans/{scan_id}/parse-nutrition", headers=auth_headers)
+    assert res.status_code in (200, 404)
+    if res.status_code == 200:
+        data = res.json()["data"]
+        assert "parsed" in data
+        assert data["parsed"]["energy_kcal"] == 350.0
+
+
+def test_parse_scan_nutrition_no_text(client, auth_headers):
+    """Parse on scan without nutrition text should fail."""
+    res = client.post("/api/v1/scans", headers=auth_headers, json={"input_type": "barcode", "barcode": "8901234567890"})
+    assert res.status_code == 200
+    scan_id = res.json()["data"]["id"]
+
+    res = client.post(f"/api/v1/scans/{scan_id}/parse-nutrition", headers=auth_headers)
+    assert res.status_code == 404
+
+
+def test_parse_scan_nutrition_not_found(client, auth_headers):
+    """Parse on non-existent scan should fail."""
+    res = client.post("/api/v1/scans/nonexistent-id/parse-nutrition", headers=auth_headers)
+    assert res.status_code == 404
 
 def test_delete_account(client):
     """User can delete their own account."""

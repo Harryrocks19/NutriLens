@@ -1,22 +1,18 @@
-feat: Phase 9 - Ingredient Intelligence
+feat: Phase 10 - Nutrition Engine
 
 Backend:
-- Add IngredientService with IngredientNormalizerService for OCR ingredient normalization
-- Add GET /ingredients/{id} - ingredient detail with evidence and aliases
-- Add GET /ingredients/search - search by name/alias
-- Add POST /scans/{id}/normalize-ingredients - normalize scan OCR ingredients
-- Expand seed data: 30+ Indian food additives (total 50 ingredients with INS codes)
-- Add ingredient router registration in main.py
-
-Flutter:
-- Add Ingredient model with aliases, evidence, normalized ingredient support
-- Add IngredientCard widget with color coding (natural=green, additive=amber, flagged=red)
-- Add IngredientAnalysisScreen - shows normalized ingredients for a scan
-- Add IngredientDetailScreen - full ingredient detail with evidence
-- Add ingredient routes to GoRouter (/ingredient-detail, /ingredient-analysis)
-- Add searchIngredients, getIngredient, normalizeScanIngredients to OcrRepository
+- Add NutritionParserService - parses raw OCR nutrition table text
+  - Extracts: energy (kcal/kJ), fat, saturated fat, trans fat, carbs, sugar, added sugar, fibre, protein, sodium
+  - Handles Indian label formats (per 100g and per serving)
+  - Unit normalization: kJ to kcal conversion
+  - Validation: rejects negative values, energy >900kcal/100g, fat >100g/100g
+  - Serving size normalization: stores per-100g equivalents alongside per-serving
+  - Confidence scoring based on fields found
+- Add NutritionService - runs parser on scan, stores results in NutritionFacts
+- Add POST /scans/{id}/parse-nutrition endpoint
+- Fix scan_service.py to serialize nutrition_raw dict to JSON string for Text column
+- Register nutrition router in main.py
 
 Tests:
-- Add pytest tests for ingredient search, get by id, not found, normalize scan ingredients
-- All 49 backend tests pass
-- Flutter analyze: 0 issues
+- Add 8 pytest tests for nutrition parser (standard label, kJ→kcal, invalid energy, negative fat, empty text, endpoint, no text, not found)
+- All 57 backend tests pass

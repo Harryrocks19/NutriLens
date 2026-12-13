@@ -218,7 +218,8 @@ class ScanService:
         if data.ingredients_raw is not None:
             scan.raw_ocr_text = data.ingredients_raw
         if data.nutrition_raw is not None:
-            scan.ocr_nutrition_raw = data.nutrition_raw
+            import json
+            scan.ocr_nutrition_raw = json.dumps(data.nutrition_raw) if isinstance(data.nutrition_raw, dict) else data.nutrition_raw
         scan.status = "fields_confirmed"
         self.db.commit()
         self.db.refresh(scan)
