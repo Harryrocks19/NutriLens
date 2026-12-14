@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: nutrilens-backend
+    env: docker
+    repo: https://github.com/Harryrocks19/NutriLens.git
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./
+    plan: starter
+    region: oregon
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nutrilens-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: OLLAMA_BASE_URL
+        value: https://your-ollama-service.onrender.com
+      - key: OLLAMA_MODEL
+        value: llama3.2:3b
+      - key: TESSERACT_CMD
+        value: /usr/bin/tesseract
+      - key: DEBUG
+        value: "false"
+      - key: APP_ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        value: https://your-flutter-app.vercel.app
+    healthCheckPath: /api/v1/health
+
+databases:
+  - name: nutrilens-db
+    plan: starter
+    region: oregon
+    ipAllowList: []

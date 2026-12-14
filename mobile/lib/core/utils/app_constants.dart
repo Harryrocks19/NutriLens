@@ -12,6 +12,9 @@ class AppConstants {
   static const keyDisplayName = 'display_name';
   static const keyUserEmail = 'user_email';
 
-  // API
-  static const apiBaseUrl = 'http://10.0.2.2:8001'; // Android emulator → host
+  // API — Override with --dart-define=API_BASE_URL=https://your-api.onrender.com
+  static const String apiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'http://10.0.2.2:8001', // Android emulator → host
+  );
 }

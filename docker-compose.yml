@@ -18,6 +18,17 @@ services:
       timeout: 5s
       retries: 5
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: nutrilens_ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+
   backend:
     build:
       context: ./backend
@@ -28,14 +39,16 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-nutrilens_user}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-nutrilens}
+      OLLAMA_BASE_URL: http://ollama:11434
     ports:
-      - "8001:8000"
+      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
-    volumes:
-      - ./backend:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      ollama:
+        condition: service_started
+    # Removed volume mount for live code (production)
 
 volumes:
   postgres_data:
+  ollama_data:
