@@ -9,12 +9,12 @@ class Ingredient(Base, UUIDPrimaryKey, TimestampMixin):
     __tablename__ = "ingredients"
 
     canonical_name: Mapped[str] = mapped_column(String(300), unique=True, nullable=False, index=True)
-    type: Mapped[str | None] = mapped_column(String(50), nullable=True)       # additive | natural | synthetic
+    type: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)       # additive | natural | synthetic
     function: Mapped[str | None] = mapped_column(String(100), nullable=True)  # preservative | emulsifier | etc.
-    ins_code: Mapped[str | None] = mapped_column(String(20), nullable=True)   # INS/E number
+    ins_code: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)   # INS/E number
     reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
 
     aliases: Mapped[list["IngredientAlias"]] = relationship("IngredientAlias", back_populates="ingredient", cascade="all, delete-orphan")
     product_ingredients: Mapped[list["ProductIngredient"]] = relationship("ProductIngredient", back_populates="ingredient")

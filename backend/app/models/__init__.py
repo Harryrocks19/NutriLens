@@ -26,5 +26,6 @@ from app.models.nutrition import (  # noqa: F401
 from app.models.preferences import UserPreferences  # noqa: F401
 from app.models.product import Product, ProductAlias, ProductCategory, ProductSource  # noqa: F401
 from app.models.scan import Scan  # noqa: F401
+from app.models.token_blocklist import TokenBlocklist  # noqa: F401
 from app.models.user import User  # noqa: F401
 from app.models.user_goals import Consent, UserGoal, UserRestriction  # noqa: F401

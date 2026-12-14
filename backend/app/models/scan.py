@@ -15,10 +15,10 @@ class Scan(Base, UUIDPrimaryKey, TimestampMixin):
         String(36), ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
     )
     input_type: Mapped[str] = mapped_column(String(20), nullable=False)   # barcode | image | both
-    barcode: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    barcode: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     image_ref: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
-    status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False, index=True)
     raw_ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     ocr_product_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
     ocr_brand: Mapped[str | None] = mapped_column(String(200), nullable=True)

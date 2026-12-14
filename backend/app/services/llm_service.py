@@ -14,7 +14,14 @@ from typing import Any
 
 import httpx
 from sqlalchemy.orm import Session
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
+from app.core.circuit_breaker import ollama_circuit_breaker
 from app.core.config import settings
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.analysis import AnalysisReason, AnalysisResult, ModelVersion
@@ -46,23 +53,46 @@ class LLMService:
         except Exception:
             return False
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.TimeoutException)),
+    )
     def _call_ollama(self, prompt: str) -> str:
-        if not self._is_ollama_available():
-            raise ValidationError("OLLAMA_UNAVAILABLE", "Ollama server is not running.")
-        payload = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": 0.3,
-                "top_p": 0.9,
-                "num_predict": 150,
-            },
-        }
-        resp = self._client.post("/api/generate", json=payload, timeout=30.0)
-        resp.raise_for_status()
-        data = resp.json()
-        return data.get("response", "").strip()
+        if not ollama_circuit_breaker.can_execute():
+            raise ValidationError(
+                "OLLAMA_CIRCUIT_OPEN",
+                "Ollama service is temporarily unavailable (circuit breaker open).",
+            )
+        try:
+            if not self._is_ollama_available():
+                raise ValidationError(
+                    "OLLAMA_UNAVAILABLE", "Ollama server is not running."
+                )
+            payload = {
+                "model": self.model,
+                "prompt": prompt,
+                "stream": False,
+                "options": {
+                    "temperature": 0.3,
+                    "top_p": 0.9,
+                    "num_predict": 150,
+                },
+            }
+            resp = self._client.post("/api/generate", json=payload, timeout=30.0)
+            resp.raise_for_status()
+            data = resp.json()
+            ollama_circuit_breaker.record_success()
+            return data.get("response", "").strip()
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            ollama_circuit_breaker.record_failure()
+            raise
+        except httpx.HTTPStatusError as exc:
+            ollama_circuit_breaker.record_failure()
+            raise ValidationError(
+                "OLLAMA_HTTP_ERROR",
+                f"Ollama returned HTTP {exc.response.status_code}",
+            )
 
     def _validate_explanation(
         self, explanation: str, allowed_ingredients: list[str],

@@ -35,13 +35,13 @@ class AnalysisResult(Base, UUIDPrimaryKey, TimestampMixin):
         String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=False, index=True
     )
     methodology_version_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("methodology_versions.id", ondelete="SET NULL"), nullable=True
+        String(36), ForeignKey("methodology_versions.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    ingredient_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    nutrition_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    suitability_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    overall_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    action_label: Mapped[str | None] = mapped_column(String(50), nullable=True)  # better_match | review | less_suitable
+    ingredient_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    nutrition_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    suitability_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    overall_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    action_label: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)  # better_match | review | less_suitable
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
     provenance: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
@@ -74,7 +74,7 @@ class Recommendation(Base, UUIDPrimaryKey, TimestampMixin):
         String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_product_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
     )
     rank: Mapped[int] = mapped_column(default=0, nullable=False)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -91,10 +91,10 @@ class Comparison(Base, UUIDPrimaryKey, TimestampMixin):
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     product_a_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
     )
     product_b_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
     )
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
 

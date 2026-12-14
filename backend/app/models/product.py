@@ -27,8 +27,8 @@ class Product(Base, UUIDPrimaryKey, TimestampMixin):
     category_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("product_categories.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    market: Mapped[str] = mapped_column(String(10), default="IN", nullable=False)
-    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    market: Mapped[str] = mapped_column(String(10), default="IN", nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
 
     category: Mapped["ProductCategory | None"] = relationship("ProductCategory", back_populates="products")
     aliases: Mapped[list["ProductAlias"]] = relationship("ProductAlias", back_populates="product", cascade="all, delete-orphan")

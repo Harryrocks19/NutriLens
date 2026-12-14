@@ -13,7 +13,7 @@ class UserGoal(Base, UUIDPrimaryKey, TimestampMixin):
     )
     goal_code: Mapped[str] = mapped_column(String(50), nullable=False)
     priority: Mapped[int] = mapped_column(default=0, nullable=False)
-    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
 
     user: Mapped["User"] = relationship("User", back_populates="goals")  # noqa: F821
 
@@ -29,7 +29,7 @@ class UserRestriction(Base, UUIDPrimaryKey, TimestampMixin):
         String(36), ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True
     )
     raw_value: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
 
     user: Mapped["User"] = relationship("User", back_populates="restrictions")  # noqa: F821
 
