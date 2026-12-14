@@ -6,6 +6,15 @@ class OcrRepository {
   const OcrRepository(this._client);
   final ApiClient _client;
 
+  Future<Map<String, dynamic>> createScan({required String inputType, String? barcode}) async {
+    final body = <String, dynamic>{'input_type': inputType};
+    if (barcode != null && barcode.isNotEmpty) {
+      body['barcode'] = barcode;
+    }
+    final response = await _client.post('/api/v1/scans', body);
+    return response;
+  }
+
   Future<Map<String, dynamic>> uploadImage(String scanId, List<int> imageBytes, String filename) async {
     final multipartFile = MultipartFile(
       bytes: imageBytes,

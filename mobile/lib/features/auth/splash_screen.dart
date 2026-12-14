@@ -32,18 +32,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     await Future.delayed(const Duration(milliseconds: 2000));
     if (!mounted) return;
 
-    // Wait for secure storage to resolve the auth token (max 5 seconds)
-    String? token;
-    try {
-      token = await ref.read(authTokenProvider.future).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => null,
-      );
-    } catch (_) {
-      token = null;
-    }
-    final isLoggedIn = token != null;
-
+    final isLoggedIn = ref.read(isLoggedInProvider);
     final onboardingDone = ref.read(onboardingDoneProvider);
     final profileDone = ref.read(profileSetupDoneProvider);
 

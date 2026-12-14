@@ -234,10 +234,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
     }
 
     try {
-      final createRes = await ref.read(authedClientProvider)!.post(
-        '/api/v1/scans',
-        {'input_type': 'image'},
-      );
+      final createRes = await repo.createScan(inputType: 'image');
       final scanId = createRes['data']['id'] as String;
 
       // Upload image

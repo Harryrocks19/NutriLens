@@ -20,6 +20,7 @@ import '../../features/results/compare_screen.dart';
 import '../../features/results/ingredient_analysis_screen.dart';
 import '../../features/results/ingredient_detail_screen.dart';
 import '../../features/results/result_screen.dart';
+import '../../features/results/personal_suitability_screen.dart';
 import '../../features/results/why_screen.dart';
 import '../../shared/widgets/app_shell.dart';
 
@@ -41,6 +42,7 @@ class Routes {
   static const alternatives = '/alternatives';
   static const compare = '/compare';
   static const explanation = '/explanation';
+  static const personalSuitability = '/personal-suitability';
   static const historyDetail = '/history-detail';
   static const history = '/history';
   static const profile = '/profile';
@@ -183,6 +185,13 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final scanId = state.uri.queryParameters['scanId'] ?? '';
           return ExplanationScreen(scanId: scanId);
+        },
+      ),
+      GoRoute(
+        path: Routes.personalSuitability,
+        builder: (context, state) {
+          final productId = state.uri.queryParameters['productId'] ?? '';
+          return PersonalSuitabilityScreen(productId: productId);
         },
       ),
       ShellRoute(

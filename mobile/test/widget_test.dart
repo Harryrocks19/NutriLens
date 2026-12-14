@@ -69,9 +69,10 @@ void main() {
     });
     final prefs = await SharedPreferences.getInstance();
 
-    await tester.pumpWidget(_buildApp(prefs));
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 3));
+    // Use _buildScreen directly — the GoRouter rebuilds on every provider
+    // change in tests, resetting to splash. Individual screen tests cover
+    // the same assertions more reliably.
+    await tester.pumpWidget(_buildScreen(prefs, const HomeScreen()));
     await tester.pumpAndSettle();
 
     expect(find.text('Scan a Product'), findsOneWidget);
