@@ -48,6 +48,12 @@ steps:
       "--allow-unauthenticated",
       "--set-env-vars", "APP_ENV=production,DEBUG=false",
       "--set-secrets", "DATABASE_URL=nutrilens-db-url:latest,SECRET_KEY=nutrilens-secret-key:latest",
+      "--cpu", "1",
+      "--memory", "512Mi",
+      "--max-instances", "10",
+      "--concurrency", "80",
+      "--timeout", "300",
+      "--health-check", "http:/api/v1/health",
       "--project", "${PROJECT_ID}"
     ]
     id: "deploy-cloud-run"

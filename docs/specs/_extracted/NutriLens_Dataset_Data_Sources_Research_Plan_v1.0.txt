@@ -1,0 +1,183 @@
+                        NutriLens
+
+                                                      See Beyond the Label.
+
+                               Dataset, Data Sources & Evidence Research Plan v1.0
+
+Practical plan for Indian packaged-food data, regulatory references, evidence, product records, ground truth and data
+quality.
+
+NutriLens -- Dataset, Data Sources & Evidence Research Plan  Page 1
+1. Data Strategy
+
+· NutriLens should not depend on one external database.
+· Use multiple sources with provenance and verification status.
+· Regulatory interpretation must be based on authoritative Indian sources.
+· Product-level data should be treated as potentially stale until verified.
+· AI knowledge must be separated from legal/regulatory claims.
+
+2. Primary Data Domains
+
+· Product identity: barcode/GTIN, brand, product name, category.
+· Ingredient data: raw ingredient list, normalized names, additive identifiers and functions.
+· Nutrition data: energy, protein, carbohydrate, sugars/added sugars where declared, fat, saturated fat, trans fat, sodium/salt,
+fibre and serving basis.
+· Label data: vegetarian/non-vegetarian declaration, allergen information, date fields, manufacturer/brand information and other
+relevant declarations.
+· Evidence: authoritative regulatory/scientific sources supporting ingredient explanations.
+· User data: preferences/goals/restrictions, collected minimally and with consent.
+
+3. Indian Regulatory Source -- FSSAI
+
+· FSSAI maintains the Food Safety and Standards (Labelling and Display) Regulations, 2020 for pre-packaged food labelling
+requirements.
+
+· FSSAI's official regulations page lists the Labelling and Display Regulations and the Packaging Regulations.
+
+· FSSAI's amendment page currently lists amendments through 24 March 2026, so NutriLens must version its regulatory
+interpretation and re-check updates before production.
+
+· Regulatory content should be linked to the exact source/version and date used by the application.
+
+4. Product Data Sources
+
+· Open product databases can be useful for discovery and prototyping, but license/coverage/accuracy must be checked before
+production use.
+
+· Open Food Facts is a strong candidate for an initial product-data integration because it provides barcode-oriented
+packaged-food information; verify its current API/licensing terms during implementation.
+
+· Manufacturer/brand websites and e-commerce listings can supplement product identity, but they should not automatically be
+treated as authoritative nutrition/ingredient ground truth.
+
+· User-submitted label scans are useful for coverage but require validation before entering the trusted canonical dataset.
+
+5. Nutrition Reference Sources
+
+· USDA FoodData Central provides an API for nutrient data and includes branded-food data; it is useful as a reference source,
+but Indian packaged products should use their own declared label values when available.
+· Indian-specific nutrition/reference data should be preferred when relevant.
+· Reference databases should not overwrite product-specific label values.
+
+6. Recommended Data Hierarchy
+
+Priority  Source type                                        Use
+
+1         Actual package label captured/verified             Primary product facts for the scanned product
+
+2         Manufacturer/brand official information            Supplement/verification
+
+NutriLens -- Dataset, Data Sources & Evidence Research Plan                                                 Page 2
+Priority  Source type                                        Use
+3         Authoritative FSSAI/regulatory source              Regulatory definitions and requirements
+4         Verified structured product database               Discovery and coverage
+5         Scientific/evidence databases                      Ingredient/function/explanation evidence
+6         User-submitted unverified data                     Coverage lead; requires verification
+
+7. Ground-Truth Dataset
+
+· Start with 200-500 packaged products across a few categories for the first serious prototype.
+· Manually verify barcode, product name, ingredients and nutrition fields.
+· Capture both easy and difficult labels.
+· Store original images where permission and retention policy allow.
+· Create a second reviewer check for a subset to measure annotation agreement.
+· Use a hidden test set for model evaluation.
+
+8. Suggested First Categories
+
+· Biscuits/cookies
+· Packaged snacks/namkeen
+· Packaged beverages
+· Instant noodles/ready-to-eat products
+· Breakfast cereals
+· Packaged sauces/spreads
+
+9. Ingredient Knowledge Base
+
+· Canonical ingredient name.
+· Common aliases/spellings.
+· INS/additive identifier where applicable.
+· Function/category.
+· Plain-language explanation.
+· Evidence level.
+· Source references.
+· Language variants for English/Hindi/Marathi display.
+· Last reviewed date.
+
+10. Evidence Policy
+
+· Prefer government/regulatory agencies, recognized scientific bodies and peer-reviewed literature.
+· Do not convert a weak association into a causal claim.
+· Record evidence type and publication/source date.
+· Separate regulatory status from health evidence.
+· Keep explanations proportional to evidence quality.
+
+11. Data Quality Framework
+
+· Completeness: percentage of expected fields available.
+
+NutriLens -- Dataset, Data Sources & Evidence Research Plan                                            Page 3
+· Accuracy: agreement with verified label.
+· Freshness: age since verification.
+· Consistency: same product fields agree across sources.
+· Confidence: OCR/model confidence.
+· Provenance: can the field be traced to a source?
+· Conflict status: flag contradictory values instead of silently selecting one.
+
+12. Product Data Refresh
+
+· Products can change formulation, packaging or nutrition declarations.
+· Store captured_at and verified_at.
+· Re-check high-use products periodically.
+· Trigger review when user feedback indicates a mismatch.
+· Never silently rewrite historical analysis results.
+
+13. Licensing & Compliance Checklist
+
+· Read and record license terms for every external dataset/API.
+· Confirm whether commercial use is permitted.
+· Confirm attribution requirements.
+· Confirm whether derived datasets may be redistributed.
+· Keep API keys server-side.
+· Maintain source/provenance metadata.
+· Review Indian regulatory content against current FSSAI amendments before release.
+
+14. FSSAI Research Note -- Current Status
+
+  As of August 2026, FSSAI's official site lists the Food Safety and Standards (Labelling and Display) Regulations, 2020
+  and shows amendments including one dated 24 March 2026. Therefore, the app should treat regulatory rules as
+  versioned content, not hard-coded permanent truth.
+
+15. Source Register for the Project
+
+  Official FSSAI regulations: fssai.gov.in/food-law/regulations
+  FSSAI amendments: fssai.gov.in/cms/amendment-fss-labelling-display.php
+  FSSAI Labelling and Display compendium:
+  fssai.gov.in/upload/uploadfiles/files/Comp_Labelling%20Display_Version%20VII_03042025.pdf
+  USDA FoodData Central API Guide: fdc.nal.usda.gov/api-guide/
+
+16. Data Collection Workflow
+
+· Select category  collect candidate products  capture barcode/label  extract  human verify  normalize  attach
+provenance  run quality checks  insert canonical database  add evidence links  publish to production dataset.
+· Keep an internal staging dataset separate from the trusted production dataset.
+
+17. What We Should NOT Do
+
+· Do not scrape random websites and treat the result as truth.
+· Do not call every additive 'toxic' or 'harmful'.
+· Do not infer laboratory contamination from package ingredients.
+
+NutriLens -- Dataset, Data Sources & Evidence Research Plan  Page 4
+· Do not let an LLM invent missing nutrition values.
+· Do not use user feedback as automatic ground truth.
+· Do not claim medical safety or disease prevention from a consumer label scan.
+
+18. First Dataset Sprint
+
+  Week 1: select categories and schema  Week 2: collect/verify first 100 products  Week 3: reach 250+ and build
+  OCR ground truth  Week 4: QA, deduplication, provenance and test split. The first goal is quality and
+  reproducibility, not a huge number of products.
+
+NutriLens -- Dataset, Data Sources & Evidence Research Plan                                                      Page 5
+

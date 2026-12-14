@@ -1,0 +1,132 @@
+                        NutriLens
+
+                                                   See Beyond the Label.
+                                           UI/UX Design Specification v1.0
+
+Detailed navigation, screens, interactions, scanner UX, result UX, accessibility and validation.
+
+NutriLens -- UI/UX Design Specification                                                           Page 1
+1. UX Principles
+
+· Scan-first: scanning is the primary Home action.
+· Decision-first: show the practical recommendation before technical detail.
+· Explainable: every important result has visible reasons.
+· Non-judgmental: avoid fear, shame and absolute medical language.
+· Progressive disclosure: summary first, technical details on demand.
+· Confidence-aware: incomplete/OCR-derived information is visible.
+· India-first: support Indian packaged-food labels and prepare English/Hindi/Marathi.
+· Accessible: readable text, large controls and color-independent status.
+
+2. Navigation Architecture
+
+· Bottom navigation: Home · Scan · History · Profile.
+· Home: scan CTA, recent scans, current profile summary and comparison shortcut.
+· Scan: barcode mode plus label/OCR fallback.
+· History: previous scans, result snapshots and search/filter.
+· Profile: preferences, goals, avoid-list, language, privacy and account.
+
+3. Complete Screen Inventory
+
+· Splash
+· Onboarding & consent
+· Food profile setup
+· Home dashboard
+· Barcode scanner
+· Label capture
+· OCR review
+· Product overview
+· Ingredient analysis
+· Nutrition analysis
+· Personal suitability
+· Why this result?
+· Product comparison
+· Better alternatives
+· Scan history
+· History detail
+· Profile/settings
+· Privacy/data controls
+
+4. Screen-by-Screen Specification
+
+Screen                                   Purpose / required elements
+
+Splash                                   NutriLens logo, tagline and short loading state.
+
+NutriLens -- UI/UX Design Specification                                                    Page 2
+Screen                                   Purpose / required elements
+Onboarding                               2-3 value cards, consent, privacy explanation and continue.
+Food Profile                             Dietary preference, goals, avoid-rules, language and optional budget; editable later.
+Home                                     Large Scan button, recent scans, profile summary and Compare shortcut.
+Scanner                                  Barcode frame, torch, gallery fallback, label mode and capture guidance.
+OCR Review                               Raw/extracted fields, confidence markers, edit/confirm before analysis.
+Product Overview                         Name/image/category, three scores, action label, top reasons and actions.
+Ingredient Analysis                      Normalized ingredient list, function/category, simple explanation, evidence and relevance.
+Nutrition                                Serving basis, key nutrients, clear comparison-ready values and limitations.
+Personal Suitability                     Which user preferences/goals affected the result and how.
+Why Result                               2-4 strongest reasons plus expandable technical detail.
+Compare                                  Two products, same units/serving basis, differences and better match.
+Alternatives                             Comparable products, suitability, reason, budget filter when data exists.
+History                                  Product, date, result snapshot and methodology version.
+Profile                                  Edit preferences/goals/avoid-list, language, privacy and delete data.
+
+5. Scanner UX
+
+· Open scanner  attempt barcode detection  product lookup.
+· If lookup fails, offer label capture.
+· Guide user to keep packet flat, well lit and glare-free.
+· Show OCR confidence and require review for critical low-confidence fields.
+· Preserve raw capture and corrected values for audit/testing where policy permits.
+
+6. Product Result UX
+
+· Top: product name, image and simple action label.
+· Next: Ingredient/Label Profile, Nutritional Quality and Personal Suitability.
+· Then: Why? with strongest contributing factors.
+· Actions: Compare, Alternatives, Ingredients, Nutrition, Save.
+· Show data freshness/source/incomplete-data indicators.
+
+7. Comparison & Alternatives
+
+· Use identical serving basis and units for both products.
+· Highlight trade-offs, not only a winner.
+· Alternatives must be comparable and have sufficient data.
+· Rank by personal suitability/data quality, not paid placement in the academic MVP.
+· Budget filtering is optional and must never override safety/trust requirements.
+
+8. Profile UX
+
+· Use chips/cards instead of long forms.
+· Clearly distinguish preferences from medical claims.
+· Show a preview of what NutriLens will consider.
+· Allow every rule to be removed or changed.
+
+NutriLens -- UI/UX Design Specification                                                                                              Page 3
+· Optional personal information requires clear consent.
+
+9. Error / Empty / Loading States
+
+· Unknown barcode  scan label instead.
+· Blurry image  capture tips + retry.
+· Unknown ingredient  'Not confidently identified', never a fabricated explanation.
+· Missing nutrition  partial analysis with limitation notice.
+· No alternatives  explain that comparable data was unavailable.
+· Network error  retry and safe local preservation where appropriate.
+· Loading stages: Reading label  Understanding ingredients  Checking your profile  Preparing result.
+
+10. Accessibility & Localization
+
+· Do not rely on color alone; use text/icons.
+· Use large tap targets and readable typography.
+· Prepare all strings for translation.
+· Keep original ingredient names alongside translated explanations.
+· Design for English first, then Hindi and Marathi without changing data semantics.
+
+11. UX Validation
+
+· Test profile creation, scanning, understanding the result, comparison and alternative selection.
+· Measure completion rate, time-to-decision, comprehension and confidence.
+· Use real Indian packaged-food labels with glare, small fonts and incomplete data.
+· Iterate after usability testing before final UI freeze.
+
+NutriLens -- UI/UX Design Specification                                                               Page 4
+

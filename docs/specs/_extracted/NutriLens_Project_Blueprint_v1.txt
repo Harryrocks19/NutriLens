@@ -1,0 +1,255 @@
+                        NutriLens
+
+                                              See Beyond the Label.
+
+                     Project Blueprint & Product Requirements -- Version 1.0
+
+                AI-powered personalized food intelligence for Indian packaged foods
+
+Purpose
+
+  This document freezes the current product vision, problem, differentiation, feature scope, technical direction,
+  research requirements, roadmap and risks. It is a working blueprint, not a medical or regulatory certification.
+
+NutriLens -- Project Blueprint v1.0  Page 1
+1. Executive Summary
+
+NutriLens is an India-first mobile application that helps consumers understand packaged-food labels and decide whether
+a product is a suitable choice for their own preferences and selected dietary goals. The user scans a barcode or
+photographs the label; NutriLens extracts product information, explains ingredients and nutrition in simple language,
+evaluates the product against the user's profile, and suggests better alternatives.
+
+Core promise: Scan  Understand  Personalize  Compare  Choose.
+
+Positioning: NutriLens is decision support from available label/product data. It must not diagnose disease or certify food
+as medically safe.
+
+2. The Problem
+
+Many consumers check price and expiry date but do not understand ingredient lists, additive codes, nutrition tables,
+serving sizes or what the information means for their own preferences.
+
+Problem statement: Indian consumers need a simple, transparent way to decode packaged-food labels and understand
+how a product fits their individual preferences and goals--not merely whether it receives a generic health score.
+
+3. Target Users
+
+· Everyday Indian consumers buying packaged foods.
+· Students and young adults who want quick label explanations.
+· Families comparing products before purchase.
+· Users with dietary preferences or ingredient-avoidance rules.
+· Users who want to learn food-label literacy.
+
+4. Market & Competitor Findings
+
+Existing products validate the need, so NutriLens must compete on transparency, India-first context, explainability and
+personalization--not on barcode scanning alone.
+
+Yuka: scans food labels, provides a health score, recommendations, history, a large database and dietary-preference
+alerts. Its published food score uses nutritional quality, additive presence and an organic dimension.
+scitesturn0search0sturn0search1sturn0search3s
+
+FactsScan: is India-focused and already offers barcode scanning, ingredient/nutrition/processing insights, health scores,
+healthier alternatives and personalized guidance. scitesturn0search10sturn0search18s
+
+Conclusion: 'AI scanner' and 'personalized recommendation' are not sufficient differentiators by themselves. NutriLens
+should emphasize transparent multi-layer analysis, Indian label intelligence, evidence traceability, user-controlled rules
+and food literacy.
+
+5. Unique Product Positioning
+
+"Is this product suitable for me--and can NutriLens show me exactly why?"
+
+Use separate results for product characteristics and personal fit.
+
+Layer                                Purpose
+Ingredient & Label Profile           Explains ingredients, additives, declared information and label completeness.
+Nutritional Quality                  Summarizes available calories, sugar, sodium/salt, saturated fat, protein, fibre and other nutrition data.
+Personal Suitability                 Checks the product against user-selected preferences, goals and avoid-lists.
+Recommendation                       Buy / Occasional / Not a good match, with reasons and alternatives.
+
+6. MVP Features
+
+NutriLens -- Project Blueprint v1.0                                        Page 2
+· Account and consent-based profile
+· Barcode scanning
+· Ingredient-label OCR
+· Nutrition-table OCR
+· Product lookup/database
+· Ingredient and INS/additive explanation
+· Nutrition analysis
+· Personal suitability
+· Explainable 'Why?' result
+· Product comparison
+· Budget-aware alternatives
+· Scan history
+· English-first UI, ready for Hindi/Marathi
+
+7. High-Value Differentiators
+
+· Three-layer result instead of one opaque score
+· Evidence-aware ingredient cards
+· Transparent scoring factors
+· User-controlled avoid rules
+· Product Battle comparison
+· Better Alternative Within Budget
+· Food Literacy and personal scan-pattern dashboard
+· India-first label intelligence
+· Uncertainty handling when OCR/data is incomplete
+
+8. User Journey
+
+Onboarding  Food Profile  Home  Scan  Barcode or Label OCR  Product Identification  Ingredient/Nutrition
+Analysis  Personal Suitability  Explain Why  Alternatives/Comparison  Save to History.
+Ideal demo: scan two similar packaged products, show their analysis, explain the personal-suitability difference and
+recommend the stronger match.
+
+9. Data & Knowledge Architecture
+
+The system should separate trusted structured data from generative explanations. The LLM should explain known facts; it
+should not invent ingredient safety claims or silently create scores.
+Core entities: User, UserGoal, UserRestriction, Product, Ingredient, ProductIngredient, Nutrition, LabelField, Scan,
+Recommendation, EvidenceSource and AlternativeProduct.
+FSSAI identifies label information such as food name, ingredients, nutrition information, veg/non-veg declaration,
+additives, manufacturer details, net quantity, lot/batch number and date marking for pre-packaged foods, with
+product-specific requirements. Current FSSAI regulations and amendments must remain the authoritative regulatory
+reference. scitesturn0search13sturn0search5s
+
+10. Proposed Technical Stack
+
+NutriLens -- Project Blueprint v1.0  Page 3
+Mobile: Flutter. Backend: Python + FastAPI. Database: PostgreSQL. AI: OCR + NLP/ingredient normalization +
+recommendation/ranking + LLM explanation layer. Infrastructure: GitHub, Docker, CI/CD and cloud deployment.
+Exact model/provider choices should be benchmarked during development rather than assumed.
+
+11. AI/ML Design
+
+Stage 1: OCR. Stage 2: ingredient/nutrition entity extraction. Stage 3: knowledge retrieval. Stage 4: nutrition analysis.
+Stage 5: personalization. Stage 6: recommendations. Stage 7: grounded explanation.
+Engineering principle: deterministic analysis first, generative explanation second.
+
+12. Scoring Philosophy
+
+NutriLens should not copy another app's formula. Yuka, for example, publishes a food score based on nutritional quality
+(60%), additives (30%) and organic dimension (10%). scitesturn0search3s
+NutriLens should develop and document its own transparent methodology for the Indian context. Distinguish regulatory
+compliance, nutritional quality, ingredient evidence and personal suitability; these are not the same thing.
+
+13. Safety, Privacy & Trust
+
+· No disease diagnosis or treatment claims
+· Do not call an ingredient harmful solely because it has a technical name/additive code
+· Show missing, uncertain or OCR-derived information
+· For allergies, require users to verify the actual label/manufacturer information
+· Minimize personal data and obtain consent
+· Secure profile and scan history
+· Keep provenance for important claims
+· Version the scoring methodology for reproducibility
+
+14. Development Roadmap
+
+Phase 1: research and competitor study.
+Phase 2: PRD, user flows, wireframes and design system.
+Phase 3: database, ingredient knowledge base and initial dataset.
+Phase 4: FastAPI backend and core APIs.
+Phase 5: barcode + OCR pipeline.
+Phase 6: ingredient and nutrition intelligence.
+Phase 7: personalization and suitability.
+Phase 8: recommendations and comparison.
+Phase 9: Flutter integration and polish.
+Phase 10: testing and evaluation.
+Phase 11: Docker, CI/CD, cloud and monitoring.
+Phase 12: final report, PPT, demo and research documentation.
+
+15. Suggested MVP Screens
+
+· Onboarding
+· Food profile
+
+NutriLens -- Project Blueprint v1.0  Page 4
+· Home
+· Scanner
+· Label/OCR review
+· Product overview
+· Ingredient analysis
+· Nutrition analysis
+· Personal suitability
+· Why this result?
+· Compare
+· Alternatives
+· History
+· Profile/settings
+
+16. Testing & Evaluation Metrics
+
+· OCR accuracy
+· Ingredient normalization accuracy
+· Barcode-to-product accuracy
+· Nutrition extraction accuracy
+· Recommendation ranking quality
+· Explanation factual consistency
+· Latency
+· Usability/time-to-decision
+· Failure rate on blurry, incomplete and multilingual labels
+
+17. Risks & Mitigation
+
+Risk                                 Mitigation
+Incorrect OCR                        Confidence score, correction and re-capture.
+Incomplete database                  OCR/manual entry plus controlled initial dataset.
+LLM hallucination                    Ground explanations in structured retrieved facts.
+Over-simplified health claims        Careful terminology and evidence levels.
+Regulatory changes                   Version and review official FSSAI updates.
+Privacy risk                         Data minimization, security, consent and deletion.
+Scope creep                          Freeze MVP before advanced features.
+
+18. Future Expansion
+
+· Hindi and Marathi
+· Offline/basic scan mode
+· Family profiles
+· Shopping mode
+· Voice explanations
+
+NutriLens -- Project Blueprint v1.0                                                      Page 5
+· Food-pattern dashboard
+· More Indian products/categories
+· Institutional partnerships after validation
+
+19. Project Deliverables
+
+· Flutter application
+· FastAPI backend
+· PostgreSQL database
+· Ingredient/evidence knowledge base
+· Initial packaged-food dataset
+· OCR/barcode pipeline
+· Personalization/recommendation engine
+· Testing report
+· Architecture/UML/ER diagrams
+· API documentation
+· Docker deployment
+· Final-year report
+· PPT and live demo
+
+20. Immediate Next Actions
+
+1) Review this blueprint. 2) Freeze MVP. 3) Create detailed PRD. 4) Build competitor matrix. 5) Define scoring
+methodology. 6) Design database. 7) Design UI wireframes. 8) Select data sources and build the first dataset. 9) Build
+one complete scan-to-result prototype.
+Recommended first prototype: one packaged biscuit/snack category, a small verified product dataset, barcode + OCR
+fallback, three-layer scoring, explanation and two-product comparison.
+
+21. Research Sources & Reference Direction
+
+Primary regulatory reference: FSSAI regulations and amendments, especially the Food Safety and Standards (Labelling
+and Display) Regulations, 2020 and related current amendments. FSSAI notes that its compendium is a reference and
+original Gazette notifications prevail in case of conflict. scitesturn0search5sturn0search6s
+Market references: official Yuka and FactsScan product information. scitesturn0search1sturn0search18s
+
+             Document status: VERSION 1.0 -- CONCEPT / PRE-DEVELOPMENT
+
+                        Next document to create: NutriLens Detailed PRD v1.0.
+
+NutriLens -- Project Blueprint v1.0  Page 6
+

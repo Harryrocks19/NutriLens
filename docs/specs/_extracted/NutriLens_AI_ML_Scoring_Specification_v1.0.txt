@@ -1,0 +1,156 @@
+                        NutriLens
+
+                                                      See Beyond the Label.
+
+                               AI/ML, Scoring & Recommendation Specification v1.0
+
+Defines what is deterministic, what is machine learning, what the LLM may do, how personalization works and how the
+system is evaluated.
+
+NutriLens -- AI/ML, Scoring & Recommendation Specification  Page 1
+1. Core AI Philosophy
+
+· NutriLens is not an LLM that guesses whether food is healthy.
+· The core result must come from structured label/nutrition facts, evidence and explicit methodology.
+· AI/ML is used where it adds measurable value: OCR, normalization, similarity/ranking and explanation.
+· Every result is confidence-aware and traceable.
+· Medical diagnosis or treatment recommendations are outside the MVP.
+
+2. Three-Layer Decision Model
+
+Layer                       Input                            Output                                                              MVP approach
+                                                                                                                                 Rules + canonical knowledge
+Ingredient / Label Profile  Ingredient list, additives, declarations, label comInpglerteedniensst/label profile score + reasons  Deterministic formulas
+                                                                                                                                 Rules/content-based ranking
+Nutritional Quality         Nutrition facts + serving basis  Nutrition score + reasons
+
+Personal Suitability        User preferences/goals/restrictions + first two laPyersonal suitability score + action label
+
+3. Score Architecture
+
+  Use a methodology version so formulas can change without invalidating historical results. A recommended initial
+  normalized structure is 0-100 for each layer, but the exact thresholds must be calibrated on a verified dataset before
+  claiming real-world validity.
+  Illustrative composition only: Personal Suitability = weighted combination of nutritional quality, ingredient/label profile
+  and user-specific match factors. Do not hard-code medical or disease-specific weights without expert review.
+
+4. Ingredient Intelligence
+
+· Canonicalize ingredient names, aliases, INS/additive identifiers and common spelling variants.
+· Classify function where supported: sweetener, color, preservative, emulsifier, thickener, flavouring, etc.
+· Attach evidence level and source to claims.
+· Separate 'present' from 'harmful': presence alone does not imply danger.
+· Use quantity/exposure information when actually available; otherwise state that quantity is unknown.
+· Unknown ingredient  uncertainty, not a negative assumption.
+
+5. Nutrition Engine
+
+· Normalize units and serving basis.
+· Prefer label-declared values for the scanned product.
+· Where both per-serving and per-100 g/ml are present, preserve both.
+· Calculate derived indicators only from available fields.
+· Missing field  do not silently substitute zero.
+· Comparison requires consistent basis and units.
+· Show data limitations when important values are absent.
+
+6. Personalization Engine
+
+· Profile inputs should be explicit: dietary preference, avoid-list, goals, language and optional budget.
+· User rules can increase/decrease suitability based on transparent criteria.
+· Hard restrictions should be treated separately from soft preferences.
+· Goal priorities can affect ranking but should not fabricate nutrition facts.
+
+NutriLens -- AI/ML, Scoring & Recommendation Specification                                                                       Page 2
+· Allow users to see which profile rule changed the result.
+· Profile changes trigger recommendation refresh.
+
+7. Recommendation Engine
+
+· Candidate generation: same/similar category and product characteristics.
+· Filter: minimum data quality and compatibility.
+· Score: personal suitability + similarity + data completeness + optional budget fit.
+· Rank: deterministic tie-breaking for reproducibility.
+· Explain: top reasons for recommendation.
+· Do not use paid placement in the academic MVP.
+· Later ML ranking can be introduced only after baseline evaluation.
+
+8. OCR / ML Pipeline
+
+· Preprocess label image.
+· OCR text extraction.
+· Field/region classification.
+· Ingredient sequence reconstruction.
+· Nutrition-table parsing.
+· Entity normalization.
+· Confidence scoring.
+· Human correction loop for benchmark data.
+
+9. LLM Role
+
+· Translate structured analysis into understandable language.
+· Explain an ingredient from retrieved evidence.
+· Answer 'Why did I get this result?' using stored reason codes.
+· Summarize trade-offs between products.
+· Never set or override the numerical score.
+· Never diagnose disease, prescribe treatment or assert unsupported harm.
+· Every generated answer should expose uncertainty when the evidence is uncertain.
+
+10. Model Candidates & Selection
+
+· OCR: benchmark multiple engines on real Indian labels.
+· Text normalization: deterministic dictionaries + fuzzy matching; ML only if it improves measured accuracy.
+· Recommendation MVP: content-based/rule-based baseline.
+· Future recommendation: hybrid model using product features and user interaction data after sufficient feedback exists.
+· LLM: choose a provider/model based on groundedness, cost, latency, multilingual quality and privacy requirements.
+
+11. Evaluation Dataset
+
+· Build a human-verified set of packaged-food labels.
+· Include small fonts, glare, curved packets, multiple languages and different nutrition-table layouts.
+· Ground truth should contain raw label text, normalized ingredients and nutrition values.
+
+NutriLens -- AI/ML, Scoring & Recommendation Specification                                                                Page 3
+· Split into development/test sets without product leakage.
+· Maintain a challenge set for difficult labels.
+
+12. Metrics
+
+· OCR: character/word accuracy and field-level exact match.
+· Ingredient normalization: precision, recall and F1.
+· Nutrition extraction: field accuracy and numeric error.
+· Recommendation: Precision@K, Recall@K/NDCG where labeled preferences exist.
+· Explanation: groundedness, unsupported-claim rate and human comprehension.
+· System: latency, failure rate and cost per scan.
+
+13. Safety & Trust Rules
+
+· Do not label a product 'safe' solely from a package scan.
+· Distinguish label-based assessment from laboratory food-safety testing.
+· Do not infer contamination, adulteration or disease risk from ingredients alone.
+· Use careful language such as 'less suitable for your stated preference' rather than absolute medical claims.
+· High-risk or uncertain cases should surface uncertainty and encourage checking authoritative information.
+
+14. Feedback Loop
+
+· Allow user feedback: helpful/not helpful, incorrect ingredient, incorrect product match, incorrect recommendation.
+· Store feedback separately from ground truth.
+· Admin reviews high-impact errors.
+· Use approved corrections to improve dictionaries, datasets and models.
+· Never automatically train on unverified user feedback.
+
+15. Model & Methodology Versioning
+
+· Every result stores methodology_version.
+· AI-assisted results store model_version.
+· Keep evaluation metrics with each production model.
+· Do A/B testing only when results remain comparable and safe.
+· Historical scans remain reproducible.
+
+16. Development Milestones
+
+  M1 rules baseline  M2 verified dataset  M3 OCR benchmark  M4 ingredient normalization  M5 nutrition engine
+   M6 personalization  M7 recommendation baseline  M8 grounded explanation  M9 evaluation  M10
+  production hardening.
+
+NutriLens -- AI/ML, Scoring & Recommendation Specification  Page 4
+

@@ -1,0 +1,151 @@
+                        NutriLens
+
+                                                   See Beyond the Label.
+                             System Architecture & AI Pipeline Specification v1.0
+
+End-to-end technical architecture, data flow, AI pipeline, security, deployment and testing.
+
+NutriLens -- System Architecture & AI Pipeline Specification                                  Page 1
+1. Architecture Goals
+
+· Modular, testable and scalable architecture.
+· Separate trusted structured data from generative AI.
+· Make recommendations traceable to inputs and methodology.
+· Allow OCR/model components to be replaced independently.
+· Support future multilingual and larger product coverage.
+
+2. High-Level Architecture
+
+  Flutter Mobile  HTTPS/FastAPI  Application Services  PostgreSQL / Storage / Cache. Application services
+  include Authentication, Profile, Product, OCR, Ingredient Intelligence, Nutrition, Personal Suitability,
+  Recommendation, Comparison and Explanation. External product/evidence sources feed controlled data pipelines.
+  Core principle: structured facts  deterministic analysis  personalization  recommendation  grounded AI
+  explanation.
+
+3. End-to-End Data Flow
+
+· Capture barcode or label image.
+· Authenticate request and create scan record.
+· Attempt barcode/product lookup.
+· If unavailable, preprocess image and run OCR.
+· Classify extracted text into ingredients/nutrition/label fields.
+· Normalize ingredients and units.
+· Retrieve ingredient/evidence facts.
+· Calculate supported nutrition indicators.
+· Apply user preferences/goals/avoid-rules.
+· Generate suitability score + reason codes.
+· Retrieve/rank comparable alternatives.
+· Generate explanation only from structured results.
+· Return result + confidence + provenance to Flutter.
+· Store scan snapshot and methodology/model versions.
+
+4. Flutter Application Layer
+
+· Navigation and screen state.
+· Camera and barcode capabilities.
+· Temporary image handling.
+· API client and authentication.
+· Result visualization.
+· History and profile.
+· Localization.
+· Error/loading/offline states.
+
+5. FastAPI Backend
+
+· Authentication/profile APIs.
+
+NutriLens -- System Architecture & AI Pipeline Specification  Page 2
+· Product and barcode lookup.
+· OCR orchestration.
+· Ingredient normalization/retrieval.
+· Nutrition analysis.
+· Personal suitability engine.
+· Comparison and recommendation engine.
+· LLM explanation service.
+· History and audit APIs.
+· Admin/data-management endpoints.
+
+6. OCR / Vision Pipeline
+
+  Image  preprocessing  text/region detection  OCR  field classification  normalization  confidence  user
+  review when required.
+  Benchmark OCR engines on the project's own Indian-label dataset. Candidate technologies can include PaddleOCR
+  or EasyOCR; choose based on measured performance, not popularity.
+
+7. Food Intelligence Pipeline
+
+· Ingredient raw text  tokens  canonical ingredient/additive IDs.
+· Retrieve function, category, explanation and evidence.
+· Nutrition raw values  unit normalization  serving basis  derived indicators.
+· Label completeness  expected fields vs detected fields  confidence.
+· Preserve raw text alongside normalized values.
+
+8. Personalization & Recommendation
+
+  Suitability: product facts + user rules/goals + methodology  deterministic features  score/grade + reason codes.
+  Alternatives: category/similarity retrieval  data-quality filter  preference filter  budget filter  ranking 
+  explanation.
+  Start with transparent rules/content-based ranking; evaluate hybrid/ML ranking only after a reliable baseline exists.
+
+9. LLM Responsibilities & Guardrails
+
+· Explain validated structured facts in simple language.
+· Answer follow-up questions using retrieved evidence.
+· Never invent a score, regulatory status or medical claim.
+· Never change a deterministic result.
+· Return structured explanation fields when possible.
+· Validate output for unsupported claims before display.
+
+10. Storage & Infrastructure
+
+· PostgreSQL: users, products, ingredients, nutrition, scans, recommendations, evidence and versions.
+· Object storage: label images only when justified and permitted.
+· Cache: stable product/ingredient records.
+· Optional vector index: semantic retrieval, never a replacement for canonical IDs.
+
+NutriLens -- System Architecture & AI Pipeline Specification  Page 3
+  · GitHub  CI/CD  Docker  cloud runtime  FastAPI  PostgreSQL/storage.  Page 4
+
+ 11. Security
+
+  · HTTPS/TLS.
+  · Secure authentication and authorization.
+  · Input/file validation and size limits.
+  · Parameterized queries/ORM.
+  · Rate limiting.
+  · Secrets outside source control.
+  · Admin audit logs.
+  · User deletion workflow.
+  · Least-privilege access.
+
+ 12. Observability
+
+  · Structured logs and request IDs.
+  · Error tracking.
+  · Latency/throughput metrics.
+  · OCR failure and product-match failure rates.
+  · Database health and backups.
+  · AI/model/version tracking.
+
+ 13. Testing Strategy
+
+  · Unit tests for normalization, nutrition and scoring.
+  · API integration tests.
+  · OCR benchmark tests.
+  · End-to-end scan tests.
+  · Security tests.
+  · LLM groundedness tests.
+  · Recommendation ranking evaluation.
+  · Mobile usability testing.
+
+ 14. Scalability Strategy
+
+  · Begin as a modular monolith; avoid premature microservices.
+  · Move OCR/ML workloads to background workers when needed.
+  · Index barcode, category and search fields.
+  · Cache stable records.
+  · Version knowledge, methodology and models.
+  · Split services only when measured bottlenecks justify it.
+
+NutriLens -- System Architecture & AI Pipeline Specification
+

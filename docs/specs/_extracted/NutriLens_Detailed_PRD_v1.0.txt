@@ -1,0 +1,334 @@
+                       NutriLens
+
+                                                See Beyond the Label.
+
+                            Detailed Product Requirements Document (PRD)
+
+                             Version 1.0 · Pre-development master specification
+
+Product: AI-powered personalized food intelligence for Indian packaged foods
+Core promise: Scan  Understand  Personalize  Compare  Choose.
+Document rule: This PRD defines what NutriLens must do. Technical implementation choices may evolve, but
+approved product requirements should not change without documenting the decision.
+
+NutriLens -- Project Blueprint v1.0                                                                       Page 1
+1. Product Vision
+
+2. Product Goals
+
+· Make packaged-food labels understandable to ordinary consumers.
+· Personalize product interpretation using user-selected preferences, goals and avoid-rules.
+· Provide transparent, explainable results instead of an unexplained single health score.
+· Make product comparison fast enough for real supermarket use.
+· Recommend better alternatives when reliable comparable product data exists.
+· Build an India-first foundation that can support English, Hindi and Marathi.
+· Create a measurable AI/ML project suitable for a final-year CSE project and future product evolution.
+
+3. Non-Goals / Scope Boundaries
+
+· No medical diagnosis or treatment recommendation.
+· No guarantee that a product is medically safe for an individual.
+· No claim that every additive with a technical name is harmful.
+· No automatic accusation that a manufacturer or retailer is unsafe.
+· No replacement for checking the physical package, especially for allergies or changing formulations.
+· No attempt to support every global food product in the MVP.
+
+4. Target Users
+
+· Indian consumers purchasing packaged snacks, biscuits, beverages, cereals, instant foods, chocolates and similar
+products.
+· Students and young adults who need quick explanations while shopping.
+· Families comparing products.
+· Users with food preferences, ingredient avoid-lists or personal nutrition goals.
+· Curious users who want to learn how to read labels over time.
+
+5. Core User Journey
+
+First-time user: Install  consent  create food profile  choose language  reach Home.
+
+Returning user: Open  scan  identify product  verify extracted information  analyze  receive three-layer result 
+understand reasons  compare or view alternatives  save scan.
+
+Primary flow: Camera/Barcode  Product Data  Ingredient Intelligence  Nutrition Analysis  Personal Profile Matching
+ Recommendation  Explanation.
+
+6. Functional Requirements
+
+ID     Requirement                   Acceptance summary
+FR-01  Account & Consent             User can create/access an account and accept privacy/consent settings.
+FR-02  Food Profile                  User can set editable preferences, goals and ingredient-avoid rules.
+FR-03  Barcode Scan                  App can capture and submit a product barcode.
+FR-04  Label OCR                     App can capture ingredient/nutrition label images and extract text.
+FR-05  Extraction Review             User can review/correct OCR before analysis when confidence is low.
+FR-06  Product Identification        System can match a barcode or extracted product information to a product record.
+
+NutriLens -- Project Blueprint v1.0                                                                                    Page 2
+FR-07  Ingredient Analysis           System normalizes ingredients and retrieves structured explanations.
+FR-08  Nutrition Analysis            System interprets available nutrition fields and units.
+FR-09  Personal Suitability          System evaluates product against the user's configured criteria.
+FR-10  Explanation                   System shows the main reasons behind the result.
+FR-11  Comparison                    User can compare two products.
+FR-12  Alternatives                  System can rank comparable alternatives when sufficient data exists.
+FR-13  History                       User can revisit prior scans.
+FR-14  Profile Management            User can edit preferences and delete data.
+FR-15  Language                      Architecture supports English first and later Hindi/Marathi.
+
+7. Detailed Feature Specifications
+
+Food Profile
+
+Collect only information needed for personalization. Preferences should be user-controlled and editable. Examples: dietary
+preference, ingredients to avoid, selected goals, language and budget.
+
+Scanner
+
+Offer barcode scan as the fastest path and camera/OCR fallback when a barcode is unavailable or product data is missing.
+
+OCR Review
+
+Show extracted ingredients/nutrition with confidence. Allow correction before analysis.
+
+Ingredient Cards
+
+For each relevant ingredient: name, normalized identity, function/category, simple explanation, evidence/reference status and
+relevance to the user's configured rules.
+
+Nutrition Card
+
+Show available values with serving-size context. Never compare values without accounting for serving basis.
+
+Three-Layer Result
+
+Ingredient/Label Profile, Nutritional Quality and Personal Suitability. Each must show major factors.
+
+Decision Label
+
+Use simple action language such as Better Choice, Occasional Choice or Not a Good Match; avoid medical certainty.
+
+Why?
+
+Display 2-4 strongest reasons, followed by optional detail.
+
+Product Battle
+
+Compare two products on the same fields and identify the stronger match for the current profile.
+
+Alternatives
+
+Find similar products and rank them using comparable data, user preferences and optional budget.
+
+History
+
+Store product, score snapshot, timestamp and methodology version so results can be reproduced.
+
+Food Literacy
+
+Show patterns from scans and short educational explanations without shaming the user.
+
+NutriLens -- Project Blueprint v1.0                                                                        Page 3
+8. Scoring & Recommendation Requirements
+
+Required separation: regulatory/label information, ingredient evidence, nutritional quality and personal suitability must not
+be treated as the same concept.
+Proposed outputs: Ingredient & Label Profile score/grade; Nutritional Quality score/grade; Personal Suitability score/grade;
+Overall action label.
+Personal Suitability logic: product facts + user rules/goals + configurable weighting  result + reasons.
+Transparency: every score must be traceable to structured inputs and a methodology version.
+Missing data: if a required field is unavailable, lower confidence or mark the assessment incomplete instead of guessing.
+Alternatives: only compare products on reasonably comparable categories/serving bases; expose when an alternative is
+based on incomplete data.
+
+9. AI Responsibilities
+
+· OCR model: extract label text from images.
+· Entity extraction/NLP: identify ingredients, additive/INS references, nutrition fields and units.
+· Normalization: map spelling variants and label expressions to canonical entities.
+· Knowledge retrieval: fetch structured ingredient/evidence information.
+· Recommendation/ranking: rank comparable products for a user's profile.
+· LLM: explain structured results in simple language and answer follow-up questions using retrieved facts.
+· Guardrail: the LLM must not independently invent scores, medical claims, regulatory status or ingredient hazards.
+
+10. Data Requirements
+
+· Product identity: barcode/GTIN, brand, name, category and serving information.
+· Ingredients: original label text plus normalized ingredient entities.
+· Nutrition: calories/energy, carbohydrate, total sugar, added sugar when declared, protein, total fat, saturated fat, trans fat,
+sodium/salt and fibre when available.
+· Label fields: declared allergens, veg/non-veg symbol, net quantity, manufacturer information, batch/lot and date fields when
+captured.
+· Evidence: source, source type, retrieval/update date, evidence level and methodology version.
+· User data: preferences, goals, avoid-rules, language and optional budget.
+· Scan data: input type, OCR confidence, product match, result snapshot and timestamp.
+
+11. Database Requirements
+
+Core tables/entities: Users, UserPreferences, UserGoals, UserRestrictions, Products, ProductAliases, Ingredients,
+ProductIngredients, NutritionFacts, LabelFields, EvidenceSources, Scans, Recommendations, ProductComparisons,
+MethodologyVersions, AuditLogs.
+Key principle: preserve raw input and normalized values separately so extraction can be audited and improved later.
+
+12. API Requirements
+
+API naming is illustrative and may change during architecture design.
+· POST /auth/register and /auth/login
+· GET/PUT /profile
+· POST /scan/barcode
+
+NutriLens -- Project Blueprint v1.0  Page 4
+ · POST /scan/label                                                                                        Page 5
+ · POST /ocr/extract
+ · GET /products/{id}
+ · POST /analysis/product
+ · POST /recommendations
+ · POST /compare
+ · GET /history
+ · DELETE /history/{id}
+ · GET /ingredients/{id}
+ · GET /alternatives/{product_id}
+
+13. Mobile App Requirements
+
+ · Fast scan entry point from Home.
+ · Readable result screen with visual hierarchy: decision first, reasons second, technical details third.
+ · User can see and edit OCR before final analysis.
+ · Comparison screen uses consistent units and serving basis.
+ · Accessible typography and clear language.
+ · Loading, offline and error states are designed--not left to default widgets.
+ · No result should imply certainty when data confidence is low.
+
+14. Admin / Data Management Requirements
+
+ · Admin/data workflow for adding or correcting products.
+ · Ingredient knowledge-base management.
+ · Evidence/source management.
+ · Duplicate-product detection.
+ · Versioned scoring methodology.
+ · Audit trail for changes.
+ · Flagging system for uncertain or conflicting product information.
+
+15. Security, Privacy & Trust
+
+ · Data minimization and explicit consent.
+ · Secure authentication and authorization.
+ · Encryption in transit and appropriate protection at rest.
+ · User-controlled deletion of profile/history.
+ · Do not expose personal profile data to other users.
+ · Separate analytics from identifiable user information where practical.
+ · Display a clear disclaimer and confidence state.
+ · Maintain source provenance for important factual explanations.
+
+16. Non-Functional Requirements
+
+NutriLens -- Project Blueprint v1.0
+· Performance: common product-result request should feel responsive; target exact latency after baseline testing.
+· Reliability: graceful fallback when barcode/product database lookup fails.
+· Scalability: API and database designed to grow beyond the prototype dataset.
+· Maintainability: modular services, documented APIs and automated tests.
+· Observability: structured logs, error tracking and basic performance monitoring.
+· Security: authenticated APIs, input validation and least-privilege access.
+· Accessibility: readable text, clear contrast and understandable language.
+
+17. Error & Edge-Case Handling
+
+· Unknown barcode  offer label OCR/manual product capture.
+· Blurry image  request retake with capture guidance.
+· Partial OCR  highlight missing fields and ask user to confirm.
+· Unknown ingredient  show 'not confidently identified' rather than fabricate an explanation.
+· Conflicting product records  show uncertainty and prefer verified/current data.
+· Missing nutrition  calculate only what is supported; mark incomplete.
+· Network failure  preserve captured image locally and retry where appropriate.
+· User changes profile  new recommendations should use the new profile while historical results retain their original
+methodology snapshot.
+
+18. Analytics & Success Metrics
+
+· Scan success rate.
+· Barcode recognition rate.
+· OCR field extraction accuracy.
+· Product match accuracy.
+· Ingredient normalization accuracy.
+· Recommendation ranking quality.
+· Explanation factual consistency.
+· Median time from scan to understandable decision.
+· User ability to correctly identify the better of two products in usability testing.
+· Retention/repeat scan rate for product validation.
+
+19. MVP Definition
+
+MVP must include: profile  barcode/OCR  product data  ingredient analysis  nutrition analysis  personal suitability
+ explanation  comparison  alternatives  history.
+MVP should initially focus on: one or a few high-volume packaged-food categories such as biscuits/snacks, with a
+controlled verified dataset.
+Explicitly postpone: family profiles, voice assistant, advanced offline mode, broad international database, institutional
+dashboards and complex predictive health features.
+
+20. Future Releases
+
+· Hindi and Marathi UI/content.
+· Family profiles.
+
+NutriLens -- Project Blueprint v1.0  Page 6
+ · Voice interaction.                                                             Page 7
+ · Shopping mode.
+ · Improved offline/basic scanning.
+ · Expanded Indian product coverage.
+ · Personal scan-pattern dashboard.
+ · Research-grade recommendation learning.
+ · Institutional/consumer-awareness partnerships after validation.
+
+21. Development Acceptance Criteria
+
+ · A user can create and edit a profile.
+ · A supported barcode can be scanned and mapped to a product.
+ · If barcode lookup fails, label OCR can recover usable product information.
+ · OCR confidence and extracted fields are visible when relevant.
+ · Ingredient explanations come from structured knowledge/evidence.
+ · Nutrition calculations are reproducible.
+ · Personal suitability is determined by a documented methodology.
+ · The result explains its major contributing factors.
+ · Two products can be compared on consistent fields.
+ · Alternatives are only recommended when sufficient comparable data exists.
+ · Tests cover normal and failure cases.
+ · The complete flow runs from mobile UI through backend and database.
+
+22. Project Milestones
+
+ M1 -- Research freeze: competitor matrix, regulatory references, data strategy.
+ M2 -- PRD freeze: requirements and MVP scope approved.
+ M3 -- UX freeze: screens, navigation and interaction specifications.
+ M4 -- Architecture: system architecture, database and API contracts.
+ M5 -- Data foundation: initial product/ingredient/evidence dataset.
+ M6 -- Core backend: authentication, product and analysis APIs.
+ M7 -- AI pipeline: OCR, extraction, normalization and knowledge retrieval.
+ M8 -- Personalization: scoring, comparison and recommendations.
+ M9 -- Mobile integration: complete end-to-end workflow.
+ M10 -- Validation: testing, metrics and usability evaluation.
+ M11 -- Deployment: Docker, CI/CD, cloud and monitoring.
+ M12 -- Academic package: final report, PPT, demo and research evidence.
+
+23. Open Decisions Before Coding
+
+ · Exact initial product categories.
+ · Exact first-party/third-party product-data sources and licensing.
+ · Ingredient/evidence source hierarchy.
+
+NutriLens -- Project Blueprint v1.0
+· Exact scoring formula and weights.
+· Definition of 'Better Choice / Occasional / Not a Good Match'.
+· Which OCR engine performs best on the selected dataset.
+· Cloud/provider choice.
+· Authentication method.
+· Minimum privacy/data-retention policy.
+· Evaluation dataset and ground-truth process.
+
+24. Master Product Statement
+
+NutriLens is an AI-powered, India-first packaged-food intelligence application that reads product labels, explains ingredients
+and nutrition in simple language, evaluates personal suitability using user-controlled preferences and goals, compares
+products, and recommends better matches when reliable data is available.
+
+  Tagline: See Beyond the Label.
+  Development principle: trusted data + transparent rules + AI assistance + explainable recommendations.
+
+NutriLens -- Project Blueprint v1.0  Page 8
+

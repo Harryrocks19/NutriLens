@@ -5,9 +5,11 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_refresh_token,
+    decode_token_full,
     hash_password,
     verify_password,
 )
+from app.models.token_blocklist import TokenBlocklist
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import TokenResponse
 
@@ -45,4 +47,21 @@ class AuthService:
         user = self.repo.get_by_id(user_id)
         if not user or not user.is_active:
             raise AuthInvalidError("Account not found or inactive.")
+
+        # Check refresh token blocklist
+        try:
+            payload = decode_token_full(refresh_token)
+            refresh_jti = payload.get("jti")
+        except JWTError:
+            refresh_jti = None
+
+        if refresh_jti:
+            revoked = (
+                self.repo.db.query(TokenBlocklist)
+                .filter(TokenBlocklist.jti == refresh_jti)
+                .first()
+            )
+            if revoked:
+                raise AuthInvalidError("Token has been revoked. Please log in again.")
+
         return self._make_tokens(user_id)

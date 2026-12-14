@@ -1,0 +1,181 @@
+                        NutriLens
+
+                                                      See Beyond the Label.
+
+                                       API Specification & Backend Contract v1.0
+
+Implementation-ready REST API design for the Flutter client, backend services, authentication, scanning, analysis,
+recommendations and administration.
+
+NutriLens -- API Specification                                                                                      Page 1
+1. API Design Goals
+
+· REST over HTTPS with JSON request/response bodies.
+· Stable resource naming and versioning through /api/v1.
+· Consistent error format and validation.
+· Idempotent operations where practical.
+· Never expose internal database structure directly.
+· Every analysis result must carry confidence, provenance and methodology version.
+· AI-generated text is a presentation layer over validated structured facts.
+
+2. Base Architecture
+
+  Flutter  HTTPS  FastAPI  service layer  PostgreSQL/cache/object storage/external data services. Heavy
+  OCR/AI work can be asynchronous when needed.
+
+  Suggested base path: /api/v1. Authentication: Bearer access token. Content type: application/json except image
+  upload endpoints.
+
+3. Standard Response Envelope
+
+  Success: data, request_id, timestamp. Error: error.code, error.message, error.details, request_id. Never return stack
+  traces, SQL errors or provider secrets to the client.
+
+4. Authentication & User APIs
+
+Method / Endpoint               Purpose                                                     Auth
+                                                                                            Public
+POST /auth/register             Create account / anonymous-to-account upgrade               Public
+                                                                                            Refresh token
+POST /auth/login                Issue access/refresh credentials                            User
+                                                                                            User
+POST /auth/refresh              Refresh access token                                        User
+                                                                                            User
+POST /auth/logout               Revoke session/refresh token                                User
+                                                                                            User
+GET /me                         Current user profile summary                                User
+                                                                                            User
+PATCH /me                       Update basic account settings                               User
+                                                                                            User
+GET /me/preferences             Retrieve personalization settings
+
+PUT /me/preferences             Replace/update preferences
+
+GET /me/goals                   List active goals
+
+PUT /me/goals                   Set goals and priorities
+
+GET /me/restrictions            List avoid/restriction rules
+
+PUT /me/restrictions            Set restriction rules
+
+DELETE /me                      Delete account/data workflow
+
+5. Product APIs
+
+· GET /products/barcode/{barcode} -- retrieve matched product and data-quality state.
+· GET /products/{product_id} -- full product profile.
+· GET /products/{product_id}/ingredients -- normalized ingredient list and raw label text.
+· GET /products/{product_id}/nutrition -- normalized nutrition facts and serving basis.
+· GET /products/{product_id}/sources -- provenance summary.
+· GET /products/search?q=&category;=&limit;=&cursor;= -- controlled search.
+
+NutriLens -- API Specification                                                                                    Page 2
+· POST /products -- admin-only product creation.
+· PATCH /products/{product_id} -- admin-only correction/update.
+
+6. Scan APIs
+
+· POST /scans -- create scan session using barcode, image or both.
+· POST /scans/{scan_id}/image -- upload label image securely.
+· POST /scans/{scan_id}/ocr -- run extraction or enqueue OCR job.
+· GET /scans/{scan_id} -- scan status and extracted fields.
+· PATCH /scans/{scan_id}/extracted-fields -- user confirms/corrects OCR fields.
+· POST /scans/{scan_id}/analyze -- start validated analysis.
+· GET /scans/{scan_id}/analysis -- retrieve result.
+· GET /scans?cursor=&limit;= -- user's scan history.
+
+7. Analysis API Contract
+
+Field                           Meaning
+
+ingredient_profile_score        Structured ingredient/label analysis score; methodology-defined range.
+
+nutrition_score                 Nutrition-quality score based only on available validated facts.
+
+personal_suitability_score      User-specific score using profile rules/goals.
+
+action_label                    Simple result such as Better Match / Review / Less Suitable; exact labels are methodology-controlled.
+
+confidence                      Overall confidence reflecting data/OCR completeness; not medical certainty.
+
+reason_codes                    Machine-readable reasons used by UI and explanation layer.
+
+explanation                     Plain-language explanation generated from structured reason codes/facts.
+
+provenance                      Source references and data freshness.
+
+methodology_version             Exact scoring methodology used.
+
+model_versions                  OCR/ML/LLM versions involved.
+
+8. Comparison & Recommendation APIs
+
+· POST /compare -- compare two or more product IDs under the current user's profile.
+· GET /recommendations?product_id=&limit;=&budget;= -- retrieve ranked alternatives.
+· POST /recommendations/refresh -- recompute when user profile changes.
+· GET /recommendations/{id} -- recommendation explanation and reason codes.
+· Recommendation ranking must remain reproducible from stored product facts + user profile + methodology version.
+
+9. Explanation API
+
+· POST /explanations/product -- convert validated analysis to simple language.
+· POST /explanations/ingredient -- explain a canonical ingredient using approved evidence.
+· POST /explanations/question -- answer a product-related follow-up using retrieval-grounded context.
+· LLM output must be constrained by structured facts and safety policy; it cannot alter scores or invent evidence.
+
+10. Admin & Data APIs
+
+· POST /admin/products/import -- controlled bulk import.
+· POST /admin/products/{id}/verify -- mark data verified.
+
+NutriLens -- API Specification                                                                                                         Page 3
+· POST /admin/ingredients/merge -- canonicalization correction.
+· GET /admin/quality/issues -- unresolved data-quality issues.
+· GET /admin/audit -- audit events subject to access controls.
+· POST /admin/methodologies -- create a new scoring methodology version.
+
+11. Error Codes
+
+· AUTH_REQUIRED / AUTH_INVALID
+· VALIDATION_ERROR
+· BARCODE_INVALID / PRODUCT_NOT_FOUND
+· OCR_FAILED / OCR_LOW_CONFIDENCE
+· INSUFFICIENT_DATA
+· ANALYSIS_UNAVAILABLE
+· RECOMMENDATION_UNAVAILABLE
+· RATE_LIMITED
+· FORBIDDEN
+· NOT_FOUND
+· INTERNAL_ERROR
+
+12. Security Rules
+
+· TLS only.
+· Short-lived access tokens and secure refresh mechanism.
+· Authorization checked on every protected resource.
+· Rate-limit authentication, OCR and AI endpoints.
+· Validate MIME type, file size and image dimensions.
+· Sanitize all user-controlled text before downstream processing.
+· Keep API keys and LLM credentials server-side.
+· Log request IDs, not sensitive payloads.
+· Do not expose personal profile data to other users.
+
+13. API Testing
+
+· OpenAPI schema validation.
+· Unit tests for request/response models.
+· Authentication/authorization tests.
+· Barcode and OCR edge cases.
+· Missing nutrition/ingredient tests.
+· Idempotency and retry tests.
+· Rate-limit tests.
+· End-to-end Flutter  API  database tests.
+
+14. Implementation Order
+
+  1 Auth  2 Profile  3 Product/Barcode  4 Scan/OCR  5 Ingredient/Nutrition  6 Analysis  7 Comparison  8
+  Recommendations  9 Explanation  10 History  11 Admin  12 Observability.
+
+NutriLens -- API Specification  Page 4
+

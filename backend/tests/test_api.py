@@ -80,9 +80,153 @@ def test_refresh_invalid_token(client):
 
 
 def test_logout(client, auth_headers):
+    """Logout should revoke the access token and return success message."""
     res = client.post("/api/v1/auth/logout", headers=auth_headers)
     assert res.status_code == 200
-    assert res.json()["data"]["message"] == "Logged out."
+    assert res.json()["data"]["message"] == "Logged out. All tokens revoked."
+
+
+def test_logout_revokes_access_token(client, auth_headers):
+    """After logout, the access token should be rejected on subsequent requests."""
+    # Logout should revoke this token
+    res = client.post("/api/v1/auth/logout", headers=auth_headers)
+    assert res.status_code == 200
+
+    # The same token should now be rejected
+    res = client.get("/api/v1/me", headers=auth_headers)
+    assert res.status_code == 401
+    assert res.json()["detail"]["code"] == "TOKEN_REVOKED"
+
+
+def test_logout_with_refresh_token(client, auth_headers):
+    """Logout with a refresh token should revoke both access and refresh tokens."""
+    # Register and login to get fresh tokens
+    client.post("/api/v1/auth/register", json={
+        "email": "revoke_test@nutrilens.dev", "password": "password123"
+    })
+    res = client.post("/api/v1/auth/login", json={
+        "email": "revoke_test@nutrilens.dev", "password": "password123"
+    })
+    assert res.status_code == 200
+    data = res.json()["data"]
+    access_token = data["access_token"]
+    refresh_token = data["refresh_token"]
+
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    # Logout with refresh token in body
+    res = client.post(
+        "/api/v1/auth/logout",
+        headers=headers,
+        json={"refresh_token": refresh_token},
+    )
+    assert res.status_code == 200
+
+    # Access token should be rejected
+    res = client.get("/api/v1/me", headers=headers)
+    assert res.status_code == 401
+    assert res.json()["detail"]["code"] == "TOKEN_REVOKED"
+
+    # Refresh token should also be rejected
+    res = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": refresh_token},
+    )
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] == "AUTH_INVALID"
+
+
+def test_logout_does_not_affect_other_users(client, auth_headers):
+    """User A's logout should not invalidate User B's token."""
+    # Register and login as a second user
+    client.post("/api/v1/auth/register", json={
+        "email": "other_user@nutrilens.dev", "password": "password123"
+    })
+    res = client.post("/api/v1/auth/login", json={
+        "email": "other_user@nutrilens.dev", "password": "password123"
+    })
+    assert res.status_code == 200
+    other_token = res.json()["data"]["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+
+    # User A logs out
+    res = client.post("/api/v1/auth/logout", headers=auth_headers)
+    assert res.status_code == 200
+
+    # User A's token should be revoked
+    res = client.get("/api/v1/me", headers=auth_headers)
+    assert res.status_code == 401
+
+    # User B's token should still work
+    res = client.get("/api/v1/me", headers=other_headers)
+    assert res.status_code == 200
+
+
+def test_expired_token_rejected(client, auth_headers):
+    """An expired token should be rejected with AUTH_INVALID."""
+    from datetime import UTC, datetime, timedelta
+
+    from jose import jwt
+
+    from app.core.config import settings
+
+    # Create an already-expired token
+    expire = datetime.now(UTC) - timedelta(minutes=5)
+    payload = {"sub": "test_user", "exp": expire, "type": "access", "jti": "expired-test-jti"}
+    expired_token = jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+
+    res = client.get("/api/v1/me", headers={"Authorization": f"Bearer {expired_token}"})
+    assert res.status_code == 401
+    assert res.json()["detail"]["code"] == "AUTH_INVALID"
+
+
+def test_invalid_token_rejected(client):
+    """A malformed token should be rejected."""
+    res = client.get(
+        "/api/v1/me",
+        headers={"Authorization": "Bearer not.a.valid.token"},
+    )
+    assert res.status_code == 401
+    assert res.json()["detail"]["code"] == "AUTH_INVALID"
+
+
+def test_no_token_rejected(client):
+    """A request without any token should be rejected."""
+    res = client.get("/api/v1/me")
+    assert res.status_code == 401
+    assert res.json()["detail"]["code"] == "AUTH_REQUIRED"
+
+
+def test_refresh_then_logout_access_still_valid(client):
+    """After refreshing, the old access token should still work unless logged out."""
+    client.post("/api/v1/auth/register", json={
+        "email": "refresh_test@nutrilens.dev", "password": "password123"
+    })
+    res = client.post("/api/v1/auth/login", json={
+        "email": "refresh_test@nutrilens.dev", "password": "password123"
+    })
+    assert res.status_code == 200
+    data = res.json()["data"]
+    old_access_token = data["access_token"]
+    refresh_token = data["refresh_token"]
+    old_headers = {"Authorization": f"Bearer {old_access_token}"}
+
+    # Refresh tokens - get new access token
+    res = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": refresh_token},
+    )
+    assert res.status_code == 200
+    new_data = res.json()["data"]
+    new_access_token = new_data["access_token"]
+    new_headers = {"Authorization": f"Bearer {new_access_token}"}
+
+    # Both old and new access tokens should work (refresh doesn't revoke old)
+    res = client.get("/api/v1/me", headers=old_headers)
+    assert res.status_code == 200
+
+    res = client.get("/api/v1/me", headers=new_headers)
+    assert res.status_code == 200
 
 
 def test_unauthenticated_me(client):

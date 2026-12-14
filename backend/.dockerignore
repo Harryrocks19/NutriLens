@@ -1,0 +1,63 @@
+# Git
+.git/
+.gitignore
+
+# Python
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+*.egg-info/
+*.egg
+*.so
+*.dll
+*.dylib
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Local environment and secrets (never commit credentials)
+.env
+.env.local
+.env.production
+
+# Test artifacts
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+test.db
+test.db-journal
+
+# Local data
+backend/data/images/
+docs/specs/_extracted/
+.sixth_tmp/
+tmp_token.txt
+
+# Logs
+*.log

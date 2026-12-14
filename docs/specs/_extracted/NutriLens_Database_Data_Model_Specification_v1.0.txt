@@ -1,0 +1,178 @@
+                        NutriLens
+
+                                                   See Beyond the Label.
+                                    Database & Data Model Specification v1.0
+
+Relational schema, entities, relationships, provenance, validation and initial dataset strategy.
+
+NutriLens -- Database & Data Model Specification                                                  Page 1
+1. Database Objectives
+
+· Represent packaged products and labels accurately.
+· Normalize ingredients and nutrition for reuse.
+· Separate user preferences from product facts.
+· Make results reproducible.
+· Preserve source, model and methodology provenance.
+· Support growth without redesigning the core model.
+
+2. Design Principles
+
+· Keep raw and normalized values separate.
+· Do not store derived scores as raw facts.
+· Use stable canonical IDs.
+· Record source, capture and verification timestamps.
+· Version scoring methodology and models.
+· Minimize personal data.
+
+3. Entity Map
+
+· Users, UserPreferences, UserGoals, UserRestrictions, Consents.
+· Products, ProductCategories, ProductAliases, ProductSources.
+· Ingredients, IngredientAliases, ProductIngredients.
+· NutritionFacts, LabelFields, AllergenDeclarations, DateFields.
+· EvidenceSources, IngredientEvidence.
+· Scans, AnalysisResults, AnalysisReasons, Recommendations, Comparisons.
+· MethodologyVersions, ModelVersions, AuditLogs.
+
+4. User & Personalization Tables
+
+Table                   Key fields
+
+users                   id PK, email/identifier, status, created_at, updated_at
+
+user_preferences        id, user_id FK, dietary_preference, language, budget, settings
+
+user_goals              id, user_id FK, goal_code, priority, active
+
+user_restrictions       id, user_id FK, restriction_type, ingredient_id FK, active
+
+consents                id, user_id FK, consent_type, version, accepted_at, revoked_at
+
+5. Product Tables       Key fields
+                        id PK, barcode/GTIN, brand, name, category_id, market, status
+    Table               id PK, parent_id FK, name, slug
+    products            id, product_id FK, alias, source
+    product_categories  id, product_id FK, source_type, source_ref, captured_at, verified_at
+    product_aliases
+    product_sources
+
+6. Ingredient & Evidence Tables
+
+NutriLens -- Database & Data Model Specification                                              Page 2
+Table                  Key fields
+ingredients            id PK, canonical_name, type, function, reference, explanation, status
+ingredient_aliases     id, ingredient_id FK, alias, language, source
+product_ingredients    id, product_id FK, ingredient_id FK, raw_text, position, confidence
+evidence_sources       id, title, publisher, source_type, reference, retrieved_at, evidence_level
+ingredient_evidence    ingredient_id FK, evidence_source_id FK, claim_type, notes
+
+7. Nutrition & Label Tables
+
+Table                  Key fields
+
+nutrition_facts        id, product_id, serving_value/unit, energy, sugar, added_sugar, sodium/salt, fat, sat_fat, trans_fat, protein, fibre, source
+
+label_fields           id, product_id, field_type, raw_value, normalized_value, unit, confidence, source
+
+allergen_declarations  id, product_id, declared_text, normalized_category, source
+
+date_fields            id, product_id, field_type, raw_text, parsed_date, confidence
+
+8. Scan & Recommendation Tables
+
+Table                  Key fields
+
+scans                  id, user_id, product_id, input_type, image_ref, OCR confidence, status, created_at
+
+analysis_results       id, scan_id, methodology_version_id, ingredient_score, nutrition_score, suitability_score, action_label, confidence
+
+analysis_reasons       id, analysis_result_id, reason_code, weight/severity, explanation
+
+recommendations        id, user_id, source_product_id, candidate_product_id, rank, score, reasons, methodology_version_id
+
+comparisons            id, user_id, product_a_id, product_b_id, summary, created_at
+
+9. Methodology, Model & Audit Tables
+
+Table                  Key fields
+
+methodology_versions   id, name, version, formula_config, effective_from, effective_to, status
+
+model_versions         id, model_type, version, provider, config, evaluation_metrics
+
+audit_logs             id, actor, entity_type/id, action, before_ref, after_ref, timestamp
+
+10. ER Relationships
+
+· User 1--N Goals, Restrictions, Scans and Recommendations.
+· Category 1--N Products.
+· Product 1--N ProductIngredients, NutritionFacts, LabelFields and Sources.
+· Ingredient 1--N Aliases and ProductIngredients.
+· Ingredient N--N EvidenceSource through IngredientEvidence.
+· Scan 1--N AnalysisResults if results are re-run under different versions.
+· AnalysisResult 1--N AnalysisReasons.
+· Recommendations connect a user, source product and candidate product.
+· AnalysisResults reference MethodologyVersion; AI outputs can reference ModelVersion.
+
+11. Indexing
+
+· Unique index on barcode/GTIN where applicable.
+· Search index on brand/product name.
+
+NutriLens -- Database & Data Model Specification                                                           Page 3
+· Index canonical ingredient names and aliases.
+· Index user_id + created_at for history.
+· Index product category for alternative retrieval.
+· Index evidence identifiers and methodology/model versions.
+
+12. Validation Rules
+
+· Validate barcode format before lookup.
+· Nutrition values require valid units and serving basis.
+· Reject impossible/negative values unless explicitly justified by field definition.
+· Preserve original ingredient text.
+· Scores must remain inside the defined range.
+· Action labels must match methodology version.
+· Keep raw date text when date parsing is uncertain.
+· Flag duplicate/conflicting product records.
+
+13. Provenance & Versioning
+
+· Every important product fact has a source/provenance path.
+· Capture and verification timestamps are preserved.
+· Every analysis stores methodology version.
+· AI-assisted extraction/recommendation stores model version.
+· Historical results are never silently overwritten.
+
+14. Initial Dataset Plan
+
+· Start with one or a few high-volume categories such as biscuits/snacks, packaged beverages or instant products.
+· Build a controlled verified dataset rather than trying to collect the whole market.
+· Capture barcode, brand, product, category, label images where permitted, ingredients, nutrition, serving basis, declared
+allergens, relevant label fields, source and verification date.
+· Create a human-verified ground-truth subset for OCR/extraction evaluation.
+
+15. Example Record
+
+  Example packaged biscuit: barcode + brand + name + category; raw ingredient string; normalized ingredient IDs in
+  label order; nutrition per declared serving and/or 100 g; declared label fields; source; verification date; analysis
+  snapshot with methodology/model versions.
+
+16. Privacy & Retention
+
+· Store only necessary profile data.
+· Define retention before production.
+· Support deletion of account/profile/history.
+· Do not retain label images indefinitely without purpose.
+· Separate identifiable data from aggregate analytics where practical.
+· Restrict admin access.
+
+17. Database Build Order
+
+NutriLens -- Database & Data Model Specification  Page 4
+Migrations  categories  products  ingredients  product ingredients  nutrition/labels  evidence 
+users/profile  scans  analysis  recommendations/comparisons  methodology/model versions  audit logs.
+Seed a small verified dataset and run an end-to-end test before expanding.
+
+NutriLens -- Database & Data Model Specification                                                      Page 5
+
