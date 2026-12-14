@@ -1,18 +1,26 @@
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.core.circuit_breaker import ollama_circuit_breaker
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import logger, setup_logging
+from app.core.metrics import (
+    HTTP_REQUEST_DURATION_SECONDS,
+    HTTP_REQUESTS_TOTAL,
+    metrics_page,
+    set_circuit_breaker_state,
+)
 from app.core.middleware import (
     RateLimitMiddleware,
     RequestIDMiddleware,
     RequestSizeMiddleware,
     SecurityHeadersMiddleware,
 )
+from app.core.tracing import setup_tracing
 from app.routers import (
     auth,
     explanation,
@@ -30,6 +38,8 @@ from app.routers import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    setup_tracing(app)
+    set_circuit_breaker_state("ollama", ollama_circuit_breaker.state.value)
     logger.info("NutriLens API starting — version 0.1.0")
     yield
     logger.info("NutriLens API shutting down")
@@ -58,25 +68,43 @@ app.add_middleware(RequestSizeMiddleware, max_size=10 * 1024 * 1024)
 # 4. Rate limiting
 app.add_middleware(RateLimitMiddleware)
 
-# 5. Request timing + structured access logging
+# 5. Request timing + structured access logging + Prometheus metrics
 @app.middleware("http")
 async def request_timing_middleware(request: Request, call_next):
     start = time.monotonic()
     response = await call_next(request)
-    duration_ms = int((time.monotonic() - start) * 1000)
+    duration = time.monotonic() - start
+    duration_ms = int(duration * 1000)
     request_id = getattr(request.state, "request_id", "-")
+    endpoint = request.url.path
+    method = request.method
+    status_code = str(response.status_code)
+
+    # Prometheus metrics
+    HTTP_REQUESTS_TOTAL.labels(method=method, endpoint=endpoint, status_code=status_code).inc()
+    HTTP_REQUEST_DURATION_SECONDS.labels(method=method, endpoint=endpoint).observe(duration)
+
     logger.info(
         "request completed",
         extra={
             "request_id": request_id,
-            "method": request.method,
-            "path": request.url.path,
+            "method": method,
+            "path": endpoint,
             "status_code": response.status_code,
             "duration_ms": duration_ms,
         },
     )
     response.headers["X-Response-Time"] = f"{duration_ms}ms"
     return response
+
+
+# ── Metrics endpoint ───────────────────────────────────────────
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    """Prometheus metrics endpoint."""
+    content, content_type = metrics_page()
+    return Response(content=content, media_type=content_type)
 
 # ── CORS ─────────────────────────────────────────────────────
 _origins = ["*"] if settings.debug else settings.allowed_origins_list
