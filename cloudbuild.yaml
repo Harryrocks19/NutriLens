@@ -1,0 +1,66 @@
+# Cloud Build configuration for NutriLens Backend
+# Builds Docker image and pushes to Google Artifact Registry
+#
+# Usage:
+#   gcloud builds submit --config cloudbuild.yaml
+#
+# Required substitutions (set via --substitutions or Cloud Build triggers):
+#   _REGION:            GCP region (e.g., asia-south1)
+#   _REPO_NAME:         Artifact Registry repository name (e.g., nutrilens-backend)
+#   _SERVICE_NAME:      Cloud Run service name (e.g., nutrilens-backend)
+#   _PROJECT_ID:        GCP project ID
+#
+# Optional:
+#   _TAG:               Image tag (default: latest)
+
+substitutions:
+  _REGION: "asia-south1"
+  _REPO_NAME: "nutrilens-backend"
+  _SERVICE_NAME: "nutrilens-backend"
+  _TAG: "latest"
+
+steps:
+  # Step 1: Build Docker image
+  - name: "gcr.io/cloud-builders/docker"
+    args: [
+      "build",
+      "-t", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${_TAG}",
+      "-t", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${BUILD_ID}",
+      "./backend"
+    ]
+    id: "build-image"
+
+  # Step 2: Push Docker image to Artifact Registry
+  - name: "gcr.io/cloud-builders/docker"
+    args: [
+      "push", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${_TAG}"
+    ]
+    id: "push-image"
+    waitFor: ["build-image"]
+
+  # Step 3: Deploy to Cloud Run
+  - name: "gcr.io/cloud-builders/gcloud"
+    args: [
+      "run", "deploy", "${_SERVICE_NAME}",
+      "--image", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${BUILD_ID}",
+      "--region", "${_REGION}",
+      "--platform", "managed",
+      "--allow-unauthenticated",
+      "--set-env-vars", "APP_ENV=production,DEBUG=false",
+      "--set-secrets", "DATABASE_URL=nutrilens-db-url:latest,SECRET_KEY=nutrilens-secret-key:latest",
+      "--project", "${PROJECT_ID}"
+    ]
+    id: "deploy-cloud-run"
+    waitFor: ["push-image"]
+
+images:
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${_TAG}"
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${BUILD_ID}"
+
+# Artifact Registry repository must exist before first build:
+# gcloud artifacts repositories create ${_REPO_NAME} --repository-format=docker \
+#   --location=${_REGION} --description="NutriLens backend Docker images"
+
+# Secret Manager secrets must exist before deployment:
+# gcloud secrets create nutrilens-db-url --replication-policy=managed
+# gcloud secrets create nutrilens-secret-key --replication-policy=managed

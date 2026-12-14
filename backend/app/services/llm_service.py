@@ -59,6 +59,14 @@ class LLMService:
         retry=retry_if_exception_type((httpx.ConnectError, httpx.TimeoutException)),
     )
     def _call_ollama(self, prompt: str) -> str:
+        # Ollama is disabled by default in production. Fail fast so the
+        # caller's exception handler can use the rule-based fallback.
+        if not settings.ollama_enabled:
+            raise ValidationError(
+                "OLLAMA_DISABLED",
+                "Ollama LLM service is disabled in production. "
+                "Set OLLAMA_BASE_URL to enable AI explanations.",
+            )
         if not ollama_circuit_breaker.can_execute():
             raise ValidationError(
                 "OLLAMA_CIRCUIT_OPEN",

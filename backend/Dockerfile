@@ -20,7 +20,8 @@ COPY . .
 RUN chown -R nutrilens:nutrilens /app
 USER nutrilens
 
-EXPOSE 8000
+EXPOSE 8080
 
-# Production command — no --reload, bind to 0.0.0.0
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# Production command — use $PORT (Cloud Run injects this), no --reload
+# Workers reduced to 1 for Cloud Run CPU-constrained instances
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "${PORT:-8080}", "--workers", "1"]
