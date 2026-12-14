@@ -7,14 +7,13 @@ from typing import Any
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import NotFoundError, ValidationError
-from app.models.analysis import AnalysisResult, MethodologyVersion, Comparison, Recommendation
-from app.models.nutrition import NutritionFacts
+from app.models.analysis import (
+    Comparison,
+    MethodologyVersion,
+    Recommendation,
+)
 from app.models.product import Product
 from app.models.scan import Scan
-from app.models.user import User
-from app.models.user_goals import UserGoal, UserRestriction
-from app.models.preferences import UserPreferences
-from app.services.personalization_service import PersonalizationService
 from app.services.scoring_service import ScoringService
 
 logger = logging.getLogger(__name__)

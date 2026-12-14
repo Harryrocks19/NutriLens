@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Query, UploadFile, File
+from fastapi import APIRouter, Query
 
 from app.core.dependencies import CurrentUserId, DbSession
 from app.core.responses import success
 from app.repositories.user_repository import UserRepository
-from app.schemas.product import ProductCreate, ProductUpdate, ProductSourceRead
+from app.schemas.product import ProductCreate, ProductSourceRead, ProductUpdate
 from app.services.product_service import ProductService
 
 router = APIRouter(prefix="/products", tags=["products"])

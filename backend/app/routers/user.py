@@ -2,7 +2,12 @@ from fastapi import APIRouter, status
 
 from app.core.dependencies import CurrentUserId, DbSession
 from app.core.responses import success
-from app.schemas.user import GoalsUpdate, PreferencesUpdate, RestrictionsUpdate, UserUpdate
+from app.schemas.user import (
+    GoalsUpdate,
+    PreferencesUpdate,
+    RestrictionsUpdate,
+    UserUpdate,
+)
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/me", tags=["users"])

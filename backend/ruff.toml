@@ -1,0 +1,14 @@
+[lint]
+select = ["E", "F", "B", "C", "I", "S", "SIM", "UP"]
+ignore = ["BLE001", "B008", "S110", "ISC004", "C901", "S105", "E501", "SIM300", "E712", "B904", "B011", "UP015", "SIM105", "F841", "E741", "B007"]
+
+[lint.pycodestyle]
+max-line-length = 120
+
+[lint.isort]
+known-first-party = ["app"]
+
+[lint.per-file-ignores]
+"tests/test_api.py" = ["S101"]
+
+[format]

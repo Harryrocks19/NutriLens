@@ -5,8 +5,19 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
-from app.core.logging import setup_logging, logger
-from app.routers import health, auth, user, scan, product, ingredient, nutrition, personalization, recommendation, explanation
+from app.core.logging import logger, setup_logging
+from app.routers import (
+    auth,
+    explanation,
+    health,
+    ingredient,
+    nutrition,
+    personalization,
+    product,
+    recommendation,
+    scan,
+    user,
+)
 
 
 @asynccontextmanager

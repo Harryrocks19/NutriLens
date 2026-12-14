@@ -4,7 +4,6 @@ from fastapi.responses import JSONResponse
 
 from app.core.responses import error
 
-
 # ── Domain exceptions ────────────────────────────────────────
 
 class NutriLensError(Exception):

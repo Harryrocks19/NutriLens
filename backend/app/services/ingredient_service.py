@@ -3,11 +3,11 @@
 import re
 from typing import Any
 
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
-from app.models.ingredient import Ingredient, IngredientAlias, ProductIngredient
+from app.models.ingredient import Ingredient, IngredientAlias
 from app.models.scan import Scan
 
 

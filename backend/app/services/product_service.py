@@ -1,20 +1,20 @@
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import (
-    NotFoundError,
     BarcodeInvalidError,
-    ProductNotFoundError,
     ForbiddenError,
+    NotFoundError,
+    ProductNotFoundError,
 )
 from app.repositories.product_repository import ProductRepository
 from app.schemas.product import (
-    ProductCreate,
-    ProductRead,
-    ProductUpdate,
-    NutritionRead,
-    ProductIngredientRead,
     IngredientRead,
+    NutritionRead,
+    ProductCreate,
+    ProductIngredientRead,
+    ProductRead,
     ProductSourceRead,
+    ProductUpdate,
 )
 
 

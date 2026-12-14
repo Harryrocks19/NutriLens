@@ -7,8 +7,14 @@ from app.models.preferences import UserPreferences
 from app.models.user_goals import UserGoal, UserRestriction
 from app.repositories.user_repository import UserRepository
 from app.schemas.user import (
-    GoalRead, GoalsUpdate, PreferencesRead, PreferencesUpdate,
-    RestrictionRead, RestrictionsUpdate, UserRead, UserUpdate,
+    GoalRead,
+    GoalsUpdate,
+    PreferencesRead,
+    PreferencesUpdate,
+    RestrictionRead,
+    RestrictionsUpdate,
+    UserRead,
+    UserUpdate,
 )
 
 
@@ -39,8 +45,8 @@ class UserService:
     def delete_me(self, user_id: str) -> None:
         user = self._get_or_404(user_id)
         # Cascade: delete analysis results, then scans, then user
-        from app.models.scan import Scan
         from app.models.analysis import AnalysisResult
+        from app.models.scan import Scan
         scan_ids = [s.id for s in self.db.query(Scan.id).filter(Scan.user_id == user_id).all()]
         if scan_ids:
             self.db.query(AnalysisResult).filter(
@@ -86,7 +92,7 @@ class UserService:
     def get_goals(self, user_id: str) -> list[GoalRead]:
         self._get_or_404(user_id)
         goals = self.db.query(UserGoal).filter(
-            UserGoal.user_id == user_id, UserGoal.active == True  # noqa: E712
+            UserGoal.user_id == user_id, UserGoal.active
         ).all()
         return [GoalRead.model_validate(g) for g in goals]
 
@@ -108,7 +114,7 @@ class UserService:
     def get_restrictions(self, user_id: str) -> list[RestrictionRead]:
         self._get_or_404(user_id)
         items = self.db.query(UserRestriction).filter(
-            UserRestriction.user_id == user_id, UserRestriction.active == True  # noqa: E712
+            UserRestriction.user_id == user_id, UserRestriction.active
         ).all()
         return [RestrictionRead.model_validate(r) for r in items]
 

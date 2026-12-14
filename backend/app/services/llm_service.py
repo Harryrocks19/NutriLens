@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.exceptions import NotFoundError, ValidationError
-from app.models.analysis import AnalysisResult, AnalysisReason, ModelVersion
+from app.models.analysis import AnalysisReason, AnalysisResult, ModelVersion
 
 logger = logging.getLogger(__name__)
 
@@ -302,12 +302,12 @@ class LLMService:
         fallback_used = False
         try:
             explanation_text = self._call_ollama(prompt)
-            stored_words = set(
+            stored_words = {
                 w.lower().strip(".,!?;:") for w in stored_explanation.split()
-            )
-            output_words = set(
+            }
+            output_words = {
                 w.lower().strip(".,!?;:") for w in explanation_text.split()
-            )
+            }
             common_words = {
                 "the", "this", "that", "is", "are", "was", "were", "be", "been",
                 "has", "have", "had", "do", "does", "did", "will", "would",
@@ -375,9 +375,9 @@ class LLMService:
         scan = self.db.get(Scan, scan_id)
         if not scan or scan.user_id != user_id:
             raise NotFoundError("Scan not found.")
-        from app.models.product import Product
-        from app.models.nutrition import NutritionFacts
         from app.models.ingredient import ProductIngredient
+        from app.models.nutrition import NutritionFacts
+        from app.models.product import Product
         product = None
         product_name = "Unknown Product"
         if scan.product_id:
@@ -423,10 +423,10 @@ class LLMService:
         context_lines.append(f"Overall Score: {result.overall_score or 'N/A'}/100")
         context_lines.append(f"Action Label: {result.action_label or 'N/A'}")
         prompt = (
-            f"Answer the following question using ONLY the product facts below. "
-            f"Do not invent information, give medical advice, or mention ingredients "
-            f"not listed. If the answer cannot be determined from the facts, say so.\n\n"
-            f"Product Facts:\n" + "\n".join(f"- {line}" for line in context_lines) +
+            "Answer the following question using ONLY the product facts below. "
+            "Do not invent information, give medical advice, or mention ingredients "
+            "not listed. If the answer cannot be determined from the facts, say so.\n\n"
+            "Product Facts:\n" + "\n".join(f"- {line}" for line in context_lines) +
             f"\n\nQuestion: {question}\n\nAnswer:"
         )
         allowed_ingredients = [product_name]

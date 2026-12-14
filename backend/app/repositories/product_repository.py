@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 
-from app.models.product import Product
 from app.models.nutrition import NutritionFacts
+from app.models.product import Product
 
 
 class ProductRepository:

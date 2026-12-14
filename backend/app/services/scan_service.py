@@ -1,14 +1,14 @@
 import io
 import os
+from datetime import datetime
+from typing import Any
 
-from PIL import Image, ImageOps, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
+from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.exceptions import NotFoundError, OcrFailedError, InsufficientDataError
-from datetime import datetime, timezone
-from typing import Any
-from sqlalchemy import desc, or_
+from app.core.exceptions import InsufficientDataError, NotFoundError, OcrFailedError
 from app.models.analysis import AnalysisResult
 from app.models.scan import Scan
 from app.repositories.scan_repository import ScanRepository

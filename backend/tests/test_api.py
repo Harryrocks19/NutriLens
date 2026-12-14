@@ -2,8 +2,9 @@
 Phase 4–7 — NutriLens API tests.
 Uses SQLite in-memory via conftest.py fixtures.
 """
-import pytest
+from datetime import UTC
 
+import pytest
 
 # ── Auth ─────────────────────────────────────────────────────
 
@@ -209,11 +210,11 @@ def test_get_product_not_found(client, auth_headers):
 @pytest.fixture()
 def admin_headers(client):
     """Register an admin user directly in the DB and return auth headers."""
-    from app.core.database import Base
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from app.models.user import User
+
     from app.core.security import hash_password
+    from app.models.user import User
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -434,6 +435,7 @@ def test_scan_ocr_with_image(client, auth_headers):
 
     # Upload a dummy image
     import io
+
     from PIL import Image
     img = Image.new('RGB', (100, 100), color='white')
     buf = io.BytesIO()
@@ -482,6 +484,7 @@ def test_ingredient_search(client, auth_headers):
     """Search ingredients by name."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
 
     TEST_DB_URL = "sqlite:///./test.db"
@@ -512,6 +515,7 @@ def test_ingredient_get_by_id(client, auth_headers):
     """Get ingredient detail by ID."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
 
     TEST_DB_URL = "sqlite:///./test.db"
@@ -584,10 +588,11 @@ def test_normalize_scan_not_found(client, auth_headers):
 
 def test_nutrition_parser_standard_label(client, auth_headers):
     """Parse a standard Indian nutrition label."""
-    from app.services.nutrition_service import NutritionParserService
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
+    from app.services.nutrition_service import NutritionParserService
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -623,10 +628,11 @@ def test_nutrition_parser_standard_label(client, auth_headers):
 
 def test_nutrition_parser_kj_to_kcal(client, auth_headers):
     """Convert kJ to kcal."""
-    from app.services.nutrition_service import NutritionParserService
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
+    from app.services.nutrition_service import NutritionParserService
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -644,10 +650,11 @@ def test_nutrition_parser_kj_to_kcal(client, auth_headers):
 
 def test_nutrition_parser_invalid_energy(client, auth_headers):
     """Reject impossible energy values."""
-    from app.services.nutrition_service import NutritionParserService, ValidationError
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
+    from app.services.nutrition_service import NutritionParserService, ValidationError
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -752,11 +759,12 @@ def test_delete_account_cascade(client):
     """Deleting a user cascades to all related data (preferences, goals, restrictions, scans, analysis)."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from app.models.user import User
-    from app.models.preferences import UserPreferences
-    from app.models.user_goals import UserGoal, UserRestriction
-    from app.models.scan import Scan
+
     from app.models.analysis import AnalysisResult
+    from app.models.preferences import UserPreferences
+    from app.models.scan import Scan
+    from app.models.user import User
+    from app.models.user_goals import UserGoal, UserRestriction
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -835,14 +843,14 @@ def test_delete_account_cascade(client):
 
 def test_score_scan_with_product(client, auth_headers, admin_headers):
     """Score a scan linked to a product with ingredients and nutrition."""
-    from app.models.product import Product, ProductCategory
-    from app.models.ingredient import Ingredient, ProductIngredient
-    from app.models.nutrition import NutritionFacts
-
     # Seed ingredients via direct DB
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
+    from app.models.ingredient import Ingredient, ProductIngredient
+    from app.models.nutrition import NutritionFacts
+    from app.models.product import Product
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -969,10 +977,11 @@ def test_get_analysis_not_found(client, auth_headers):
 
 def test_score_action_labels(client, auth_headers):
     """Verify action label boundaries."""
-    from app.services.scoring_service import ScoringEngine
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
+    from app.services.scoring_service import ScoringEngine
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -1017,10 +1026,11 @@ def test_get_recommendations(client, auth_headers):
     """GET /recommendations returns ranked alternatives."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
-    from app.models.product import Product, ProductCategory
     from app.models.ingredient import Ingredient, ProductIngredient
     from app.models.nutrition import NutritionFacts
+    from app.models.product import Product, ProductCategory
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -1162,8 +1172,8 @@ def test_list_scans_status_filter(client, auth_headers):
 
 def test_list_scans_date_filter(client, auth_headers):
     """List scans filtered by date."""
-    from datetime import datetime, timezone, timedelta
-    today = datetime.now(timezone.utc).date().isoformat()
+    from datetime import datetime
+    today = datetime.now(UTC).date().isoformat()
     res = client.get(f"/api/v1/scans?date_from={today}", headers=auth_headers)
     assert res.status_code == 200
     data = res.json()["data"]
@@ -1240,10 +1250,11 @@ def test_compare_products(client, auth_headers):
     """POST /recommendations/compare compares two products."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from app.core.database import Base
-    from app.models.product import Product, ProductCategory
     from app.models.ingredient import Ingredient, ProductIngredient
     from app.models.nutrition import NutritionFacts
+    from app.models.product import Product, ProductCategory
 
     TEST_DB_URL = "sqlite:///./test.db"
     engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})

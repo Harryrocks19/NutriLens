@@ -1,6 +1,5 @@
 """Personalization Service — checks dietary preferences, avoid-lists, and health goals."""
 
-import json
 import logging
 from typing import Any
 
@@ -12,8 +11,8 @@ from app.models.ingredient import ProductIngredient
 from app.models.nutrition import NutritionFacts
 from app.models.preferences import UserPreferences
 from app.models.scan import Scan
-from app.models.user_goals import UserGoal, UserRestriction
 from app.models.user import User
+from app.models.user_goals import UserGoal, UserRestriction
 
 logger = logging.getLogger(__name__)
 
@@ -64,11 +63,11 @@ class PersonalizationService:
         ).first()
 
         goals = self.db.query(UserGoal).filter(
-            UserGoal.user_id == user_id, UserGoal.active == True  # noqa: E712
+            UserGoal.user_id == user_id, UserGoal.active == True
         ).all()
 
         restrictions = self.db.query(UserRestriction).filter(
-            UserRestriction.user_id == user_id, UserRestriction.active == True  # noqa: E712
+            UserRestriction.user_id == user_id, UserRestriction.active == True
         ).all()
 
         reasons: list[dict[str, Any]] = []
@@ -288,8 +287,7 @@ class PersonalizationService:
                         "message": f"Low protein ({nutrition.protein_g}g per serving) — not optimal for muscle gain.",
                     })
 
-            elif code == "low_sodium":
-                if nutrition.sodium_mg and nutrition.sodium_mg > 200:
+            elif code == "low_sodium" and nutrition.sodium_mg and nutrition.sodium_mg > 200:
                     reasons.append({
                         "reason_code": "HIGH_SODIUM",
                         "ingredient_or_nutrient": "sodium",
