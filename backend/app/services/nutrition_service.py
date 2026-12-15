@@ -14,34 +14,59 @@ logger = logging.getLogger(__name__)
 
 
 class NutritionParserService:
-    """Parses raw OCR nutrition text into structured nutrient values."""
+    """Parses raw OCR nutrition text into structured nutrient values.
+
+    Uses NutritionExtractor as the primary extraction mechanism (deterministic,
+    no LLM required). Provides validation, normalization to per-100g, and
+    serving-size handling.
+    """
 
     MAX_ENERGY_KCAL_PER_100G = 900.0
     MAX_FAT_G_PER_100G = 100.0
     KJ_TO_KCAL = 0.239006
 
+    def __init__(self) -> None:
+        self.extractor = NutritionExtractor()
+
     def parse(self, raw_text: str) -> dict[str, Any]:
         if not raw_text or not raw_text.strip():
             raise ValidationError("No nutrition text provided.")
 
-        text = raw_text.strip()
-        serving_info = self._extract_serving_size(text)
-        nutrients = self._extract_nutrients(text)
+        extraction = self.extractor.extract(raw_text)
+        serving = extraction["serving"]
+        fields = extraction["fields"]
 
-        if nutrients.get("energy_kj") is not None and nutrients.get("energy_kcal") is None:
-            nutrients["energy_kcal"] = round(nutrients["energy_kj"] * self.KJ_TO_KCAL, 2)
+        # Build flat nutrients dict for backward compatibility
+        nutrients: dict[str, float | None] = {}
+        field_details: dict[str, dict[str, Any]] = {}
+        for key, field_info in fields.items():
+            nutrients[key] = field_info.get("value")
+            field_details[key] = {
+                "value": field_info.get("value"),
+                "confidence": field_info.get("confidence"),
+                "status": field_info.get("status", "missing"),
+                "source": field_info.get("source", "ocr_regex"),
+            }
 
-        self._validate(nutrients, serving_info)
-        per_100g = self._normalize_to_100g(nutrients, serving_info)
-        confidence = self._calculate_confidence(nutrients, serving_info)
+        # Energy kJ -> kcal already handled in extractor
+
+        # Validate
+        self._validate(nutrients, serving)
+
+        # Normalize to per-100g
+        per_100g = self._normalize_to_100g(nutrients, serving)
 
         return {
-            "serving_size": serving_info.get("raw"),
-            "serving_value": serving_info.get("value"),
-            "serving_unit": serving_info.get("unit"),
             **nutrients,
+            "serving_size": serving.get("raw"),
+            "serving_value": serving.get("value"),
+            "serving_unit": serving.get("unit"),
+            "serving_basis": serving.get("basis"),
+            "confidence": extraction["overall_confidence"],
+            "overall_confidence": extraction["overall_confidence"],
+            "fields": field_details,
             "per_100g": per_100g,
-            "confidence": confidence,
+            "raw_text_snippet": raw_text[:200],
         }
 
     def _extract_serving_size(self, text: str) -> dict[str, Any]:
@@ -200,30 +225,44 @@ class NutritionService:
         parsed_text = "; ".join(text_parts)
         parsed = self.parser.parse(parsed_text)
 
+        # Extract flat values from field details for NutritionFacts storage
+        flat_nutrients: dict[str, float | None] = {}
+        for key, field_info in parsed.get("fields", {}).items():
+            flat_nutrients[key] = field_info.get("value")
+
         if scan.product_id:
             nutrition = self.db.query(NutritionFacts).filter(
                 NutritionFacts.product_id == scan.product_id
             ).first()
             if nutrition:
-                for key, value in parsed.items():
-                    if hasattr(nutrition, key) and value is not None:
-                        setattr(nutrition, key, value)
+                nutrition.serving_value = parsed.get("serving_value")
+                nutrition.serving_unit = parsed.get("serving_unit")
+                nutrition.energy_kcal = flat_nutrients.get("energy_kcal")
+                nutrition.total_fat_g = flat_nutrients.get("total_fat_g")
+                nutrition.saturated_fat_g = flat_nutrients.get("saturated_fat_g")
+                nutrition.trans_fat_g = flat_nutrients.get("trans_fat_g")
+                nutrition.total_carbs_g = flat_nutrients.get("total_carbs_g")
+                nutrition.sugar_g = flat_nutrients.get("sugar_g")
+                nutrition.added_sugar_g = flat_nutrients.get("added_sugar_g")
+                nutrition.dietary_fibre_g = flat_nutrients.get("dietary_fibre_g")
+                nutrition.protein_g = flat_nutrients.get("protein_g")
+                nutrition.sodium_mg = flat_nutrients.get("sodium_mg")
                 nutrition.source = "ocr"
             else:
                 nutrition = NutritionFacts(
                     product_id=scan.product_id,
                     serving_value=parsed.get("serving_value"),
                     serving_unit=parsed.get("serving_unit"),
-                    energy_kcal=parsed.get("energy_kcal"),
-                    total_fat_g=parsed.get("total_fat_g"),
-                    saturated_fat_g=parsed.get("saturated_fat_g"),
-                    trans_fat_g=parsed.get("trans_fat_g"),
-                    total_carbs_g=parsed.get("total_carbs_g"),
-                    sugar_g=parsed.get("sugar_g"),
-                    added_sugar_g=parsed.get("added_sugar_g"),
-                    dietary_fibre_g=parsed.get("dietary_fibre_g"),
-                    protein_g=parsed.get("protein_g"),
-                    sodium_mg=parsed.get("sodium_mg"),
+                    energy_kcal=flat_nutrients.get("energy_kcal"),
+                    total_fat_g=flat_nutrients.get("total_fat_g"),
+                    saturated_fat_g=flat_nutrients.get("saturated_fat_g"),
+                    trans_fat_g=flat_nutrients.get("trans_fat_g"),
+                    total_carbs_g=flat_nutrients.get("total_carbs_g"),
+                    sugar_g=flat_nutrients.get("sugar_g"),
+                    added_sugar_g=flat_nutrients.get("added_sugar_g"),
+                    dietary_fibre_g=flat_nutrients.get("dietary_fibre_g"),
+                    protein_g=flat_nutrients.get("protein_g"),
+                    sodium_mg=flat_nutrients.get("sodium_mg"),
                     source="ocr",
                 )
                 self.db.add(nutrition)
@@ -235,3 +274,164 @@ class NutritionService:
             "parsed": parsed,
             "nutrition_facts_id": str(nutrition.id) if scan.product_id else None,
         }
+
+
+def _clean_number(value_str: str) -> float | None:
+    if not value_str:
+        return None
+    cleaned = value_str.replace(" ", "").replace("\u00a0", "")
+    if not cleaned:
+        return None
+    if "," in cleaned and "." not in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    cleaned = cleaned.replace(",", "")
+    cleaned = re.sub(r"(?<=\d)O(?=\d)", "0", cleaned)
+    cleaned = re.sub(r"(?<=\d)l(?=\d)", "1", cleaned)
+    cleaned = re.sub(r"(?<=\d)S(?=\d)", "5", cleaned)
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _extract_field(text: str, patterns: list[str]) -> float | None:
+    for pattern in patterns:
+        m = re.search(pattern, text, re.IGNORECASE)
+        if m:
+            val = _clean_number(m.group(1))
+            if val is not None:
+                return val
+    return None
+
+
+def _extract_serving_size(text: str) -> dict[str, Any]:
+    result: dict[str, Any] = {"raw": None, "value": None, "unit": None, "basis": None}
+    m = re.search(r"per\s*100\s*(g|ml)\b", text, re.IGNORECASE)
+    if m:
+        result["raw"] = m.group(0)
+        result["unit"] = m.group(1).lower()
+        result["value"] = 100.0
+        result["basis"] = "per_100g"
+        return result
+    return result
+
+
+class NutritionExtractor:
+    def __init__(self) -> None:
+        self.patterns = {
+            "energy_kcal": [
+                r"energy\s*[:\-]?\s*([\d.,]+)\s*kcal\b",
+                r"kcal\s*[:\-]?\s*([\d.,]+)\b",
+                r"calories?\s*[:\-]?\s*([\d.,]+)\b",
+            ],
+            "energy_kj": [
+                r"energy\s*[:\-]?\s*([\d.,]+)\s*k[jJ]\b",
+                r"k[jJ]\s*[:\-]?\s*([\d.,]+)\b",
+            ],
+            "total_fat_g": [
+                r"total\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                r"fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "saturated_fat_g": [
+                r"saturat\w*\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "trans_fat_g": [
+                r"trans\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "total_carbs_g": [
+                r"(?:total\s*)?carbohydrate\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "sugar_g": [
+                r"sugar\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "added_sugar_g": [
+                r"added\s*sugar\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "dietary_fibre_g": [
+                r"(?:dietary\s*)?fibre\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                r"(?:dietary\s*)?fiber\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "protein_g": [
+                r"protein\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+            ],
+            "sodium_mg": [
+                r"sodium\w*\s*[:\-]?\s*([\d.,]+)\s*mg\b",
+            ],
+        }
+
+    def extract(self, raw_text: str) -> dict[str, Any]:
+        if not raw_text or not raw_text.strip():
+            return {
+                "serving": {"raw": None, "value": None, "unit": None, "basis": None},
+                "fields": {},
+                "overall_confidence": 0.0,
+            }
+
+        text = raw_text.strip()
+        serving = _extract_serving_size(text)
+
+        fields: dict[str, dict[str, Any]] = {}
+        key_fields = [
+            "energy_kcal", "total_fat_g", "total_carbs_g",
+            "sugar_g", "protein_g", "sodium_mg",
+        ]
+        found_count = 0
+
+        for canonical_key, patterns in self.patterns.items():
+            val = _extract_field(text, patterns)
+            status = "extracted" if val is not None else "missing"
+            if val is not None:
+                found_count += 1
+            fields[canonical_key] = {
+                "value": val,
+                "confidence": CONFIDENCE_HIGH if val is not None else 0.0,
+                "status": status,
+                "source": "ocr_regex",
+            }
+
+        if (
+            fields.get("energy_kj", {}).get("value") is not None
+            and fields.get("energy_kcal", {}).get("value") is None
+        ):
+            kj_val = fields["energy_kj"]["value"]
+            kcal_val = round(kj_val * KJ_TO_KCAL, 2)
+            fields["energy_kcal"] = {
+                "value": kcal_val,
+                "confidence": CONFIDENCE_MEDIUM,
+                "status": "converted",
+                "source": "ocr_kj_conversion",
+            }
+            found_count += 1
+
+        if key_fields:
+            key_found = sum(1 for f in key_fields if fields.get(f, {}).get("value") is not None)
+            base_conf = key_found / len(key_fields)
+            found_confs = [
+                fields[f]["confidence"]
+                for f in key_fields
+                if fields.get(f, {}).get("value") is not None
+            ]
+            avg_conf = sum(found_confs) / len(found_confs) if found_confs else 0.0
+            overall = round((base_conf * 0.7 + avg_conf * 0.3), 2)
+        else:
+            overall = 0.0
+
+        if serving.get("value") is not None:
+            overall = min(overall + 0.1, 1.0)
+
+        return {
+            "serving": serving,
+            "fields": fields,
+            "overall_confidence": round(overall, 2),
+        }
+
+
+CONFIDENCE_HIGH = 0.9
+CONFIDENCE_MEDIUM = 0.7
+CONFIDENCE_LOW = 0.4
+MAX_ENERGY_KCAL_PER_100G = 900.0
+MAX_FAT_G_PER_100G = 100.0
+KJ_TO_KCAL = 0.239006

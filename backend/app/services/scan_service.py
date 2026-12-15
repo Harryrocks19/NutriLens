@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from datetime import datetime
 from typing import Any
@@ -13,6 +14,7 @@ from app.models.analysis import AnalysisResult
 from app.models.scan import Scan
 from app.repositories.scan_repository import ScanRepository
 from app.schemas.scan import AnalysisRead, ExtractedFieldsUpdate, ScanCreate, ScanRead
+from app.services.nutrition_service import NutritionExtractor
 
 # Images stored locally during development; Phase 8 (OCR) will process them
 _IMAGE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "images")
@@ -20,6 +22,9 @@ _IMAGE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "images
 # Allowed MIME types for image upload
 _ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 _MAX_IMAGE_SIZE = 4000  # max width or height in pixels
+
+# Shared nutrition extractor instance (deterministic, stateless)
+_nutrition_extractor = NutritionExtractor()
 
 
 class ScanService:
@@ -277,20 +282,27 @@ class ScanService:
 
     @staticmethod
     def _extract_nutrition(raw_text: str) -> str | None:
-        """Heuristically extract nutrition table as JSON string."""
-        import json
-        nutrition = {}
-        text_lower = raw_text.lower()
-        for key, label in [
-            ("energy_kcal", "energy"),
-            ("total_fat_g", "fat"),
-            ("sugar_g", "sugar"),
-            ("protein_g", "protein"),
-            ("sodium_mg", "sodium"),
-        ]:
-            if label in text_lower:
-                nutrition[key] = None  # Placeholder — full parsing in Phase 10
-        return json.dumps(nutrition) if nutrition else None
+        """Extract structured nutrition data from OCR text using deterministic parsing.
+
+        Returns JSON string of per-field values with confidence, or None if no
+        nutrition fields found.
+        """
+        if not raw_text or not raw_text.strip():
+            return None
+        extraction = _nutrition_extractor.extract(raw_text)
+        if not extraction["fields"]:
+            return None
+        # Flatten to value-only dict for backward compatibility with existing code
+        flat: dict[str, Any] = {}
+        for key, field_info in extraction["fields"].items():
+            flat[key] = field_info.get("value")
+        # Include serving info
+        if extraction["serving"].get("value") is not None:
+            flat["serving_value"] = extraction["serving"]["value"]
+            flat["serving_unit"] = extraction["serving"]["unit"]
+            flat["serving_basis"] = extraction["serving"]["basis"]
+        flat["overall_confidence"] = extraction["overall_confidence"]
+        return json.dumps(flat) if flat else None
 
     def update_extracted_fields(self, user_id: str, scan_id: str,
                                 data: ExtractedFieldsUpdate) -> ScanRead:
