@@ -312,11 +312,11 @@ echo "postgresql://nutrilens_user:CHANGE_ME_STRONG_PASSWORD@/nutrilens?host=/clo
 echo -n "$SECRET_KEY" | gcloud secrets create nutrilens-secret-key --data-file=-
 
 gcloud secrets add-iam-policy-binding nutrilens-db-url \
-  --member="serviceAccount:PROJECT_ID@appspot.gserviceaccount.com" \
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" \
   --role="roles/secretmanager.secretAccessor"
 
 gcloud secrets add-iam-policy-binding nutrilens-secret-key \
-  --member="serviceAccount:PROJECT_ID@appspot.gserviceaccount.com" \
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" \
   --role="roles/secretmanager.secretAccessor"
 ```
 

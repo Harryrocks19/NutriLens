@@ -56,11 +56,9 @@ steps:
       "--vpc-connector", "nutrilens-vpc-connector",
       "--egress", "all-traffic",
       "--service-account", "nutrilens-sa@${PROJECT_ID}.iam.gserviceaccount.com",
-      "--health-check-path", "/api/v1/health",
-      "--health-check-interval", "60s",
-      "--health-check-timeout", "10s",
-      "--health-check-failure-threshold", "3",
-      "--health-check-success-threshold", "1",
+      "--startup-probe", "httpGet:/api/v1/health:8080:periodSeconds=10:timeoutSeconds=5:failureThreshold=3",
+      "--readiness-probe", "httpGet:/api/v1/health:8080:periodSeconds=10:timeoutSeconds=5:failureThreshold=3",
+      "--liveness-probe", "httpGet:/api/v1/health:8080:periodSeconds=30:timeoutSeconds=10:failureThreshold=3",
       "--project", "${PROJECT_ID}"
     ]
     id: "deploy-cloud-run"

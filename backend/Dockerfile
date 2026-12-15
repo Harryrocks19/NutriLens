@@ -24,4 +24,5 @@ EXPOSE 8080
 
 # Production command — use $PORT (Cloud Run injects this), no --reload
 # Workers reduced to 1 for Cloud Run CPU-constrained instances
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "${PORT:-8080}", "--workers", "1"]
+# Shell form required so ${PORT} environment variable is expanded by the shell
+CMD uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1

@@ -575,9 +575,9 @@ $SECRET_KEY = [System.Web.Security.Membership]::GeneratePassword(32, 0)
 $SECRET_KEY | gcloud secrets create nutrilens-secret-key --replication-policy=managed
 
 # Grant Cloud Run service account access
-$SA = "PROJECT_ID@appspot.gserviceaccount.com"
+# Use dedicated Cloud Run service account, NOT default App Engine account
 gcloud secrets add-iam-policy-binding nutrilens-db-url `
-  --member="serviceAccount:$SA" `
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" `
   --role="roles/secretmanager.secretAccessor"
 
 gcloud secrets add-iam-policy-binding nutrilens-secret-key `

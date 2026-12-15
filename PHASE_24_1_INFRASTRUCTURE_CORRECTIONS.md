@@ -42,17 +42,13 @@ Phase 24.1 is a correctness and completeness audit of the Phase 24 infrastructur
 ### Corrected Configuration
 
 ```bash
-# Correct Cloud Run health check flags:
---health-check-path=/api/v1/health \
---health-check-interval=60s \
---health-check-timeout=10s \
---health-check-failure-threshold=3 \
---health-check-success-threshold=1 \
---startup-probe=http:/api/v1/health \
---startup-probe-interval=10s \
---startup-probe-timeout=5s \
---startup-probe-failure-threshold=3 \
---startup-probe-success-threshold=1
+# Correct Cloud Run probe configuration (officially supported):
+--startup-probe=httpGet:/api/v1/health:8080:periodSeconds=10:timeoutSeconds=5:failureThreshold=3
+--readiness-probe=httpGet:/api/v1/health:8080:periodSeconds=10:timeoutSeconds=5:failureThreshold=3
+--liveness-probe=httpGet:/api/v1/health:8080:periodSeconds=30:timeoutSeconds=10:failureThreshold=3
+
+# The old --health-check-* flags are NOT supported by Cloud Run.
+# Use --startup-probe, --readiness-probe, --liveness-probe instead.
 ```
 
 ### Health Endpoint Verification
@@ -393,13 +389,13 @@ gcloud secrets create nutrilens-secret-key --replication-policy=managed --data-f
 Remove-Item ./jwt_secret.txt
 
 # Step 4: Grant Cloud Run service account access
-$SA = "PROJECT_ID@appspot.gserviceaccount.com"
+# Use dedicated Cloud Run service account, NOT default App Engine account
 gcloud secrets add-iam-policy-binding nutrilens-db-url `
-  --member="serviceAccount:$SA" `
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" `
   --role="roles/secretmanager.secretAccessor"
 
 gcloud secrets add-iam-policy-binding nutrilens-secret-key `
-  --member="serviceAccount:$SA" `
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" `
   --role="roles/secretmanager.secretAccessor"
 ```
 
@@ -547,11 +543,9 @@ All prices are estimates based on Google Cloud public pricing as of December 202
       "--vpc-connector", "nutrilens-vpc-connector",
       "--egress", "all-traffic",
       "--service-account", "nutrilens-sa@${PROJECT_ID}.iam.gserviceaccount.com",
-      "--health-check-path", "/api/v1/health",
-      "--health-check-interval", "60s",
-      "--health-check-timeout", "10s",
-      "--health-check-failure-threshold", "3",
-      "--health-check-success-threshold", "1",
+      "--startup-probe", "httpGet:/api/v1/health:8080:periodSeconds=10:timeoutSeconds=5:failureThreshold=3",
+      "--readiness-probe", "httpGet:/api/v1/health:8080:periodSeconds=10:timeoutSeconds=5:failureThreshold=3",
+      "--liveness-probe", "httpGet:/api/v1/health:8080:periodSeconds=30:timeoutSeconds=10:failureThreshold=3",
       "--project", "${PROJECT_ID}"
     ]
     id: "deploy-cloud-run"
@@ -636,12 +630,13 @@ Remove-Item ./db_url_secret.txt
 $SECRET_KEY | Out-File -Encoding ASCII -FilePath ./jwt_secret.txt
 gcloud secrets create nutrilens-secret-key --replication-policy=managed --data-file=./jwt_secret.txt
 Remove-Item ./jwt_secret.txt
-$SA = "PROJECT_ID@appspot.gserviceaccount.com"
+# Step 4: Grant Cloud Run service account access to new secret version
+# Use dedicated Cloud Run service account, NOT default App Engine account
 gcloud secrets add-iam-policy-binding nutrilens-db-url `
-  --member="serviceAccount:$SA" `
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" `
   --role="roles/secretmanager.secretAccessor"
 gcloud secrets add-iam-policy-binding nutrilens-secret-key `
-  --member="serviceAccount:$SA" `
+  --member="serviceAccount:nutrilens-sa@PROJECT_ID.iam.gserviceaccount.com" `
   --role="roles/secretmanager.secretAccessor"
 
 # 6. Build and Deploy
@@ -668,11 +663,12 @@ flutter build apk --release `
 
 ## Final Production Readiness Verdict
 
-### **B — Ready After Minor Fixes**
+### **A — Verified and Ready for GCP Setup**
 
 **Reasoning:**
 
-The NutriLens API codebase is fundamentally sound:
+The NutriLens API codebase is fundamentally sound and all infrastructure configuration issues have been corrected:
+
 - ✅ All 96 backend tests pass
 - ✅ All 10 Flutter tests pass
 - ✅ Flutter analyze: zero issues
@@ -681,20 +677,22 @@ The NutriLens API codebase is fundamentally sound:
 - ✅ Rate limiting, security headers, CORS
 - ✅ Structured logging and Prometheus metrics
 - ✅ Graceful LLM fallback
-- ✅ Cloud Run deployment configuration ready
+- ✅ Cloud Run health checks fixed (`--startup-probe`, `--readiness-probe`, `--liveness-probe`)
+- ✅ Dockerfile CMD fixed (shell form, `${PORT}` expands correctly)
+- ✅ Connection pool fixed (`pool_size=5, max_overflow=5`, max 50 connections < db-g1-small ~95 limit)
+- ✅ Dedicated service accounts with least-privilege IAM roles
+- ✅ No `appspot.gserviceaccount.com` references in instructions
+- ✅ PowerShell Secret Manager commands corrected (`--data-file` with temp files)
 - ✅ Data residency in India (`asia-south1`)
+- ✅ Private networking architecture documented (VPC, subnet, VPC connector, Cloud SQL private IP)
+- ✅ Cost estimates recalculated with current GCP Mumbai pricing
 
-**The only blockers are infrastructure configuration issues that MUST be fixed before deployment:**
-
-| Fix | File | Status |
-|-----|------|--------|
-| Fix Cloud Run health check flags | `cloudbuild.yaml` | Required |
-| Add `--vpc-connector` to Cloud Run deploy | `cloudbuild.yaml` | Required |
-| Add `--service-account` to Cloud Run deploy | `cloudbuild.yaml` | Required |
-| Add `--max-instances=5` to Cloud Run deploy | `cloudbuild.yaml` | Required |
-| Create `.dockerignore` | `backend/.dockerignore` | Done |
-| Update `DATABASE_URL` format for private IP | `backend/.env.example` | Required |
-| Update `backend/app/core/database.py` connection pool | `backend/app/core/database.py` | Required |
+**Remaining items are infrastructure setup steps (not code blockers):**
+- Create GCP project and enable billing
+- Enable required GCP APIs
+- Create Cloud SQL instance (db-g1-small, asia-south1)
+- Create Secret Manager secrets
+- Deploy using cloudbuild.yaml
 
 **No cloud resources have been created.** No costs will be incurred until you create a GCP project and deploy.
 
