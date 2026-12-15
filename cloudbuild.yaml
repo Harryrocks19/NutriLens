@@ -50,10 +50,17 @@ steps:
       "--set-secrets", "DATABASE_URL=nutrilens-db-url:latest,SECRET_KEY=nutrilens-secret-key:latest",
       "--cpu", "1",
       "--memory", "512Mi",
-      "--max-instances", "10",
+      "--max-instances", "5",
       "--concurrency", "80",
       "--timeout", "300",
-      "--health-check", "http:/api/v1/health",
+      "--vpc-connector", "nutrilens-vpc-connector",
+      "--egress", "all-traffic",
+      "--service-account", "nutrilens-sa@${PROJECT_ID}.iam.gserviceaccount.com",
+      "--health-check-path", "/api/v1/health",
+      "--health-check-interval", "60s",
+      "--health-check-timeout", "10s",
+      "--health-check-failure-threshold", "3",
+      "--health-check-success-threshold", "1",
       "--project", "${PROJECT_ID}"
     ]
     id: "deploy-cloud-run"
