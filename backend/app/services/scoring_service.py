@@ -250,8 +250,6 @@ class ScoringEngine:
                     "message": f"Moderate sodium ({nutrition.sodium_mg}mg per 100g).",
                 })
 
-        return max(0, min(100, round(score, 2))), reasons
-
         if nutrition.saturated_fat_g is not None:
             if nutrition.saturated_fat_g > _SAT_FAT_HIGH:
                 score -= 15

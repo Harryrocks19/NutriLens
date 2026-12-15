@@ -1,7 +1,7 @@
 import logging
 import shutil
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import text
 
 from app.core.circuit_breaker import ollama_circuit_breaker
@@ -90,7 +90,17 @@ def health_check(db: DbSession):
     # Overall status — only core infrastructure (database) affects overall.
     # Ollama, circuit breaker, disk, memory are informational — API has
     # fallback for LLM and can still serve requests without them.
-    overall = "degraded" if db_status == "unavailable" else "ok"
+    if db_status == "unavailable":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "DB_UNHEALTHY",
+                "message": "Database is unavailable",
+                "components": {name: c.model_dump() for name, c in components.items()},
+            },
+        )
+
+    overall = "ok"
 
     return success(
         HealthSchema(
