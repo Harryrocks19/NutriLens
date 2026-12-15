@@ -21,6 +21,66 @@ from .dataset import NUTRITION_FIELDS, TestCase, ValidationDataset
 
 NUMERICAL_TOLERANCE_PCT = 5.0
 
+# Tesseract OCR command path (auto-detected or set manually)
+TESSERACT_CMD = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+
+def ocr_from_image(image_path: str | Path) -> dict[str, Any]:
+    """Run Tesseract OCR on a packaged-food label image.
+
+    Preprocesses the image (grayscale, contrast enhancement, resize) then
+    runs Tesseract OCR -- same pipeline used by scan_service.py.
+
+    Returns a dict with:
+        raw_text: str — full OCR output
+        confidence: float — average OCR confidence (0.0 to 1.0)
+    """
+    import pytesseract
+    from PIL import Image, ImageEnhance, ImageOps
+
+    image_path = Path(image_path)
+    if not image_path.exists():
+        raise FileNotFoundError(f"Image not found: {image_path}")
+
+    # Set tesseract command path
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
+
+    # Load and preprocess image (same pipeline as scan_service.py)
+    img = Image.open(image_path).convert("L")  # grayscale
+    img = ImageOps.autocontrast(img)  # enhance contrast
+    enhancer = ImageEnhance.Contrast(img)
+    img = enhancer.enhance(1.5)
+
+    # Resize if too small for good OCR
+    width, height = img.size
+    if width < 1000:
+        scale = 1000 / width
+        img = img.resize((int(width * scale), int(height * scale)), Image.LANCZOS)
+
+    # Run Tesseract OCR
+    try:
+        data = pytesseract.image_to_data(
+            img, lang="eng", config="--psm 6",
+            output_type=pytesseract.Output.DICT,
+        )
+    except pytesseract.TesseractNotFoundError as exc:
+        raise RuntimeError(
+            "Tesseract OCR engine not found. Install Tesseract OCR and ensure "
+            "tesseract.exe is at C:\\Program Files\\Tesseract-OCR\\tesseract.exe "
+            "or update TESSERACT_CMD in validator.py."
+        ) from exc
+
+    # Extract raw text and confidence
+    raw_text = pytesseract.image_to_string(img, lang="eng", config="--psm 6")
+    confidences = [c for c in data["conf"] if c > 0]
+    avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+    avg_confidence = round(avg_confidence / 100.0, 3)  # convert to 0-1 scale
+
+    return {
+        "raw_text": raw_text.strip(),
+        "confidence": avg_confidence,
+    }
+
 
 @dataclass
 class FieldValidationResult:
@@ -152,9 +212,39 @@ def validate_case(
     extractor: NutritionExtractor,
     ocr_text_override: str | None = None,
 ) -> CaseValidationResult:
-    """Validate a single test case against ground truth."""
-    text = ocr_text_override if ocr_text_override is not None else case.ocr_text
-    if not text or not text.strip():
+    """Validate a single test case against ground truth.
+
+    If the test case has an image_path and no ocr_text_override is given,
+    runs Tesseract OCR on the image automatically.
+    """
+    text = ocr_text_override
+    image_ocr_confidence = None
+
+    # If no text provided but image_path exists, run OCR on the image
+    if (not text or not text.strip()) and case.image_path:
+        try:
+            ocr_result = ocr_from_image(case.image_path)
+            text = ocr_result["raw_text"]
+            image_ocr_confidence = ocr_result["confidence"]
+        except Exception as exc:
+            return CaseValidationResult(
+                product_id=case.product_id,
+                product_name=case.product_name,
+                category=case.category,
+                image_is_real=case.image_is_real,
+                fields=[],
+                overall_confidence=0.0,
+                correct_count=0,
+                missing_count=0,
+                incorrect_count=0,
+                both_missing_count=len(NUTRITION_FIELDS),
+                total_fields=len(NUTRITION_FIELDS),
+                field_accuracy_pct=0.0,
+                numerical_errors={},
+                validation_status="failed",
+                notes=[f"OCR failed on image {case.image_path}: {exc}"],
+            )
+    elif not text or not text.strip():
         return CaseValidationResult(
             product_id=case.product_id,
             product_name=case.product_name,
