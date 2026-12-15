@@ -309,57 +309,109 @@ def _extract_field(text: str, patterns: list[str]) -> float | None:
 
 def _extract_serving_size(text: str) -> dict[str, Any]:
     result: dict[str, Any] = {"raw": None, "value": None, "unit": None, "basis": None}
-    m = re.search(r"per\s*100\s*(g|ml)\b", text, re.IGNORECASE)
-    if m:
-        result["raw"] = m.group(0)
-        result["unit"] = m.group(1).lower()
-        result["value"] = 100.0
-        result["basis"] = "per_100g"
-        return result
+    patterns = [
+        # Per 100g/ml basis
+        (r"per\s*100\s*(g|ml)\b", "per_100g", 100.0),
+        # Serving size: 30g
+        (r"serving\s*size[:\\s]*([\d.,]+)\s*(g|ml|kg|l)\b", "per_serving", None),
+        # Per serving (30g)
+        (r"per\s*serving\s*\\(([\d.,]+)\s*(g|ml|kg|l)\\)", "per_serving", None),
+        # 30g per serving
+        (r"([\d.,]+)\s*(g|ml|kg|l)\s*per\s*serving", "per_serving", None),
+    ]
+    for pattern, basis, default_value in patterns:
+        m = re.search(pattern, text, re.IGNORECASE)
+        if m:
+            result["raw"] = m.group(0)
+            if default_value is not None:
+                result["value"] = default_value
+                result["unit"] = m.group(1).lower()
+                result["basis"] = basis
+            else:
+                try:
+                    result["value"] = float(m.group(1).replace(",", "."))
+                except (ValueError, IndexError):
+                    pass
+                result["unit"] = m.group(2).lower()
+                result["basis"] = basis
+            return result
     return result
 
 
 class NutritionExtractor:
     def __init__(self) -> None:
         self.patterns = {
-            "energy_kcal": [
-                r"energy\s*[:\-]?\s*([\d.,]+)\s*kcal\b",
-                r"kcal\s*[:\-]?\s*([\d.,]+)\b",
-                r"calories?\s*[:\-]?\s*([\d.,]+)\b",
-            ],
-            "energy_kj": [
-                r"energy\s*[:\-]?\s*([\d.,]+)\s*k[jJ]\b",
-                r"k[jJ]\s*[:\-]?\s*([\d.,]+)\b",
-            ],
-            "total_fat_g": [
-                r"total\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
-                r"fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "saturated_fat_g": [
-                r"saturat\w*\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "trans_fat_g": [
-                r"trans\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "total_carbs_g": [
-                r"(?:total\s*)?carbohydrate\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "sugar_g": [
-                r"sugar\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "added_sugar_g": [
-                r"added\s*sugar\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "dietary_fibre_g": [
-                r"(?:dietary\s*)?fibre\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
-                r"(?:dietary\s*)?fiber\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "protein_g": [
-                r"protein\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
-            ],
-            "sodium_mg": [
-                r"sodium\w*\s*[:\-]?\s*([\d.,]+)\s*mg\b",
-            ],
+            "energy_kcal": (
+                [
+                    r"energy\s*[:\-]?\s*([\d.,]+)\s*kcal\b",
+                    r"kcal\s*[:\-]?\s*([\d.,]+)\b",
+                    r"calories?\s*[:\-]?\s*([\d.,]+)\b",
+                ],
+                0, 900, "kcal",
+            ),
+            "energy_kj": (
+                [
+                    r"energy\s*[:\-]?\s*([\d.,]+)\s*k[jJ]\b",
+                    r"k[jJ]\s*[:\-]?\s*([\d.,]+)\b",
+                ],
+                0, 4000, "kJ",
+            ),
+            "total_fat_g": (
+                [
+                    r"total\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                    r"fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "saturated_fat_g": (
+                [
+                    r"saturat\w*\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "trans_fat_g": (
+                [
+                    r"trans\s*fat\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "total_carbs_g": (
+                [
+                    r"(?:total\s*)?carbohydrate\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "sugar_g": (
+                [
+                    r"sugar\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "added_sugar_g": (
+                [
+                    r"added\s*sugar\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "dietary_fibre_g": (
+                [
+                    r"(?:dietary\s*)?fibre\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                    r"(?:dietary\s*)?fiber\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "protein_g": (
+                [
+                    r"protein\w*\s*[:\-]?\s*([\d.,]+)\s*g\b",
+                ],
+                0, 100, "g",
+            ),
+            "sodium_mg": (
+                [
+                    r"sodium\w*\s*[:\-]?\s*([\d.,]+)\s*mg\b",
+                ],
+                0, 5000, "mg",
+            ),
         }
 
     def extract(self, raw_text: str) -> dict[str, Any]:
@@ -380,18 +432,33 @@ class NutritionExtractor:
         ]
         found_count = 0
 
-        for canonical_key, patterns in self.patterns.items():
-            val = _extract_field(text, patterns)
+        for canonical_key, (patterns, min_val, max_val, unit) in self.patterns.items():
+            val = None
+            confidence = 0.0
+            for pattern in patterns:
+                m = re.search(pattern, text, re.IGNORECASE)
+                if m:
+                    val = _clean_number(m.group(1))
+                    if val is not None:
+                        # Base confidence for any successful regex match
+                        confidence = 0.9
+                        # Reduce confidence if value is near max range (less certain)
+                        if max_val > 0 and val > max_val * 0.9:
+                            confidence -= 0.1
+                        # Round to 2 decimals
+                        confidence = round(max(0.0, min(1.0, confidence)), 2)
+                        break
             status = "extracted" if val is not None else "missing"
             if val is not None:
                 found_count += 1
             fields[canonical_key] = {
                 "value": val,
-                "confidence": CONFIDENCE_HIGH if val is not None else 0.0,
+                "confidence": confidence,
                 "status": status,
                 "source": "ocr_regex",
             }
 
+        # Energy kJ -> kcal conversion
         if (
             fields.get("energy_kj", {}).get("value") is not None
             and fields.get("energy_kcal", {}).get("value") is None
@@ -400,11 +467,40 @@ class NutritionExtractor:
             kcal_val = round(kj_val * KJ_TO_KCAL, 2)
             fields["energy_kcal"] = {
                 "value": kcal_val,
-                "confidence": CONFIDENCE_MEDIUM,
+                "confidence": round(fields["energy_kj"]["confidence"] - 0.1, 2),
                 "status": "converted",
                 "source": "ocr_kj_conversion",
             }
             found_count += 1
+
+        # Conflict detection: if both energy_kcal and energy_kj are present,
+        # verify they are consistent after conversion
+        kcal_val = fields.get("energy_kcal", {}).get("value")
+        kj_val = fields.get("energy_kj", {}).get("value")
+        if kcal_val is not None and kj_val is not None:
+            expected_kcal = round(kj_val * KJ_TO_KCAL, 2)
+            if abs(kcal_val - expected_kcal) > 5.0:
+                fields["energy_kcal"]["confidence"] = round(
+                    max(0.0, fields["energy_kcal"]["confidence"] - 0.2), 2
+                )
+                fields["energy_kj"]["confidence"] = round(
+                    max(0.0, fields["energy_kj"]["confidence"] - 0.2), 2
+                )
+                fields["energy_kcal"]["status"] = "conflicting"
+                fields["energy_kj"]["status"] = "conflicting"
+
+        # Nutritional consistency: sugar should not exceed total carbs
+        sugar = fields.get("sugar_g", {}).get("value")
+        carbs = fields.get("total_carbs_g", {}).get("value")
+        if sugar is not None and carbs is not None and sugar > carbs:
+            fields["sugar_g"]["confidence"] = round(
+                max(0.0, fields["sugar_g"]["confidence"] - 0.2), 2
+            )
+            fields["total_carbs_g"]["confidence"] = round(
+                max(0.0, fields["total_carbs_g"]["confidence"] - 0.2), 2
+            )
+            fields["sugar_g"]["status"] = "inconsistent"
+            fields["total_carbs_g"]["status"] = "inconsistent"
 
         if key_fields:
             key_found = sum(1 for f in key_fields if fields.get(f, {}).get("value") is not None)
