@@ -32,6 +32,9 @@ dist/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+backend/test.db
+backend/test.db-journal
+backend/data/images/
 
 # ── Environment / Secrets ───────────────────────────────────
 .env
