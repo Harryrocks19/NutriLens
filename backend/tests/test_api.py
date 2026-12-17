@@ -354,15 +354,12 @@ def test_get_product_not_found(client, auth_headers):
 @pytest.fixture()
 def admin_headers(client):
     """Register an admin user directly in the DB and return auth headers."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.security import hash_password
     from app.models.user import User
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     email = "admin@nutrilens.dev"
     existing = db.query(User).filter(User.email == email).first()
@@ -626,14 +623,11 @@ def _seed_test_ingredients(db):
 
 def test_ingredient_search(client, auth_headers):
     """Search ingredients by name."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.database import Base
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     Base.metadata.create_all(bind=engine)
     try:
@@ -657,14 +651,11 @@ def test_ingredient_search_short_query(client, auth_headers):
 
 def test_ingredient_get_by_id(client, auth_headers):
     """Get ingredient detail by ID."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.database import Base
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     Base.metadata.create_all(bind=engine)
     try:
@@ -901,8 +892,7 @@ def test_delete_account(client):
 
 def test_delete_account_cascade(client):
     """Deleting a user cascades to all related data (preferences, goals, restrictions, scans, analysis)."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.models.analysis import AnalysisResult
     from app.models.preferences import UserPreferences
@@ -910,9 +900,7 @@ def test_delete_account_cascade(client):
     from app.models.user import User
     from app.models.user_goals import UserGoal, UserRestriction
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
 
     # Register a dedicated user for cascade test
     res = client.post("/api/v1/auth/register", json={
@@ -988,17 +976,14 @@ def test_delete_account_cascade(client):
 def test_score_scan_with_product(client, auth_headers, admin_headers):
     """Score a scan linked to a product with ingredients and nutrition."""
     # Seed ingredients via direct DB
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.database import Base
     from app.models.ingredient import Ingredient, ProductIngredient
     from app.models.nutrition import NutritionFacts
     from app.models.product import Product
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     Base.metadata.create_all(bind=engine)
     try:
@@ -1121,15 +1106,12 @@ def test_get_analysis_not_found(client, auth_headers):
 
 def test_score_action_labels(client, auth_headers):
     """Verify action label boundaries."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.database import Base
     from app.services.scoring_service import ScoringEngine
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     Base.metadata.create_all(bind=engine)
     try:
@@ -1168,17 +1150,14 @@ def test_personalize_scan_not_found(client, auth_headers):
 
 def test_get_recommendations(client, auth_headers):
     """GET /recommendations returns ranked alternatives."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.database import Base
     from app.models.ingredient import Ingredient, ProductIngredient
     from app.models.nutrition import NutritionFacts
     from app.models.product import Product, ProductCategory
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     Base.metadata.create_all(bind=engine)
     try:
@@ -1392,17 +1371,14 @@ def test_get_recommendations_invalid_product(client, auth_headers):
 
 def test_compare_products(client, auth_headers):
     """POST /recommendations/compare compares two products."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
+    from tests.conftest import engine, TestingSession
 
     from app.core.database import Base
     from app.models.ingredient import Ingredient, ProductIngredient
     from app.models.nutrition import NutritionFacts
     from app.models.product import Product, ProductCategory
 
-    TEST_DB_URL = "sqlite:///./test.db"
-    engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-    Session = sessionmaker(bind=engine)
+    Session = TestingSession
     db = Session()
     Base.metadata.create_all(bind=engine)
     try:

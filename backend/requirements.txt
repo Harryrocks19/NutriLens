@@ -24,6 +24,9 @@ ruff==0.17.7
 # Resilience
 tenacity==8.5.0
 
+# Supabase Storage (server-side only, never expose service role key to frontend)
+supabase==2.8.0
+
 # Observability
 prometheus-client==0.26.0
 opentelemetry-api==1.46.1

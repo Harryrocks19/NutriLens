@@ -15,6 +15,10 @@ class Settings(BaseSettings):
 
     tesseract_cmd: str = "tesseract"
 
+    # Supabase configuration (server-side only)
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+
     debug: bool = False
     # Stored as comma-separated string; use .allowed_origins_list for a list
     allowed_origins: str = ""
@@ -27,6 +31,11 @@ class Settings(BaseSettings):
     def ollama_enabled(self) -> bool:
         """Ollama is disabled by default in production. Enable only when URL is set."""
         return bool(self.ollama_base_url.strip())
+
+    @property
+    def supabase_configured(self) -> bool:
+        """Supabase Storage is configured when URL and service role key are set."""
+        return bool(self.supabase_url.strip() and self.supabase_service_role_key.strip())
 
 
 settings = Settings()

@@ -1,12 +1,14 @@
 import io
 import json
 import os
+import tempfile
 from datetime import datetime
 from typing import Any
 
 from PIL import Image, ImageEnhance, ImageOps
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
+from supabase import Client, create_client
 
 from app.core.config import settings
 from app.core.exceptions import InsufficientDataError, NotFoundError, OcrFailedError
@@ -16,8 +18,10 @@ from app.repositories.scan_repository import ScanRepository
 from app.schemas.scan import AnalysisRead, ExtractedFieldsUpdate, ScanCreate, ScanRead
 from app.services.nutrition_service import NutritionExtractor
 
-# Images stored locally during development; Phase 8 (OCR) will process them
-_IMAGE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "images")
+# Supabase Storage bucket for persistent food product images (PRIVATE bucket)
+# Images are NOT publicly accessible. Clients must obtain signed URLs from
+# the backend to view images. The service-role key is used server-side only.
+_SUPABASE_BUCKET = "product-images"
 
 # Allowed MIME types for image upload
 _ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -25,6 +29,40 @@ _MAX_IMAGE_SIZE = 4000  # max width or height in pixels
 
 # Shared nutrition extractor instance (deterministic, stateless)
 _nutrition_extractor = NutritionExtractor()
+
+
+def _get_supabase_client() -> Client:
+    """Create and return a Supabase client using server-side credentials.
+
+    Uses SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from environment.
+    The service-role key is NEVER exposed to the frontend — it is only used
+    on the backend for authenticated storage operations.
+    """
+    supabase_url = settings.supabase_url
+    supabase_key = settings.supabase_service_role_key
+
+    if not supabase_url or not supabase_key:
+        raise OcrFailedError(
+            "Supabase Storage is not configured. "
+            "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables."
+        )
+
+    return create_client(supabase_url, supabase_key)
+
+
+def _supabase_storage_path(scan_id: str, filename: str) -> str:
+    """Generate a storage path for an image in Supabase Storage."""
+    ext = os.path.splitext(filename)[-1].lower() or ".jpg"
+    return f"{scan_id}{ext}"
+
+
+def _download_from_supabase(supabase: Client, storage_path: str) -> bytes:
+    """Download image bytes from Supabase Storage."""
+    try:
+        result = supabase.storage.from_(_SUPABASE_BUCKET).download(storage_path)
+        return result
+    except Exception as exc:
+        raise OcrFailedError(f"Failed to download image from storage: {exc}") from exc
 
 
 class ScanService:
@@ -169,12 +207,19 @@ class ScanService:
         except Exception as exc:
             raise OcrFailedError(f"Invalid image file: {exc}") from exc
 
-        os.makedirs(_IMAGE_DIR, exist_ok=True)
-        ext = os.path.splitext(filename)[-1].lower() or ".jpg"
-        ref = f"{scan_id}{ext}"
-        with open(os.path.join(_IMAGE_DIR, ref), "wb") as f:
-            f.write(content)
-        scan.image_ref = ref
+        # Upload to Supabase Storage (private bucket)
+        storage_path = _supabase_storage_path(scan_id, filename)
+        try:
+            supabase = _get_supabase_client()
+            supabase.storage.from_(_SUPABASE_BUCKET).upload(
+                storage_path,
+                content,
+                file_options={"content-type": content_type or "image/jpeg"},
+            )
+        except Exception as exc:
+            raise OcrFailedError(f"Failed to upload image to storage: {exc}") from exc
+
+        scan.image_ref = storage_path
         scan.status = "image_uploaded"
         self.db.commit()
         self.db.refresh(scan)
@@ -190,12 +235,24 @@ class ScanService:
             raise InsufficientDataError("No image or barcode to process.")
 
         if scan.image_ref:
-            ext = os.path.splitext(scan.image_ref)[-1] or ".jpg"
-            image_path = os.path.join(_IMAGE_DIR, f"{scan_id}{ext}")
-            if not os.path.exists(image_path):
-                raise InsufficientDataError("Uploaded image not found on disk.")
             try:
-                ocr_result = self._run_ocr_pipeline(image_path)
+                supabase = _get_supabase_client()
+                image_bytes = _download_from_supabase(supabase, scan.image_ref)
+            except OcrFailedError:
+                raise
+            except Exception as exc:
+                raise OcrFailedError(f"Failed to retrieve image from storage: {exc}") from exc
+
+            # Write to a temporary file for Tesseract OCR processing
+            ext = os.path.splitext(scan.image_ref)[-1] or ".jpg"
+            try:
+                with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+                    tmp.write(image_bytes)
+                    tmp_path = tmp.name
+                try:
+                    ocr_result = self._run_ocr_pipeline(tmp_path)
+                finally:
+                    os.unlink(tmp_path)
             except OcrFailedError:
                 raise
             except Exception as exc:

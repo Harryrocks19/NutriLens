@@ -17,15 +17,27 @@ logger = logging.getLogger("nutrilens.database")
 # Slow query threshold (seconds)
 SLOW_QUERY_THRESHOLD = float(os.environ.get("NUTRILENS_SLOW_QUERY_THRESHOLD", "0.5"))
 
-engine = create_engine(
-    settings.database_url,
-    pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=5,
-    pool_timeout=30,
-    pool_recycle=1800,
-    echo=settings.debug,
-)
+# Pool settings only apply to non-SQLite databases (PostgreSQL, etc.)
+# SQLite's default pool (SingletonThreadPool/QueuePool) does not accept
+# pool_size, max_overflow, pool_timeout, or pool_recycle.
+_db_url = settings.database_url
+_is_sqlite = _db_url.startswith("sqlite")
+
+create_kwargs = {
+    "pool_pre_ping": True,
+    "echo": settings.debug,
+}
+if not _is_sqlite:
+    create_kwargs.update(
+        {
+            "pool_size": 5,
+            "max_overflow": 5,
+            "pool_timeout": 30,
+            "pool_recycle": 1800,
+        }
+    )
+
+engine = create_engine(_db_url, **create_kwargs)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
