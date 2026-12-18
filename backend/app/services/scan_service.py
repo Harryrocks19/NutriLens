@@ -35,11 +35,14 @@ def _get_supabase_client() -> Client:
     """Create and return a Supabase client using server-side credentials.
 
     Uses SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from environment.
-    The service-role key is NEVER exposed to the frontend — it is only used
+    SUPABASE_SECRET_KEY is available for future SDK upgrades (v2.34.3+)
+    but is NOT compatible with supabase-py v2.8.0 due to JWT regex
+    validation in the client constructor.
+    The API key is NEVER exposed to the frontend — it is only used
     on the backend for authenticated storage operations.
     """
     supabase_url = settings.supabase_url
-    supabase_key = settings.supabase_service_role_key
+    supabase_key = settings.supabase_api_key
 
     if not supabase_url or not supabase_key:
         raise OcrFailedError(

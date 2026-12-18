@@ -16,8 +16,11 @@ class Settings(BaseSettings):
     tesseract_cmd: str = "tesseract"
 
     # Supabase configuration (server-side only)
+    # SUPABASE_SERVICE_ROLE_KEY is the primary key for SDK v2.8.0 compatibility.
+    # SUPABASE_SECRET_KEY is documented for future SDK upgrades (v2.34.3+).
     supabase_url: str = ""
     supabase_service_role_key: str = ""
+    supabase_secret_key: str = ""
 
     debug: bool = False
     # Stored as comma-separated string; use .allowed_origins_list for a list
@@ -33,9 +36,20 @@ class Settings(BaseSettings):
         return bool(self.ollama_base_url.strip())
 
     @property
+    def supabase_api_key(self) -> str:
+        """Return the Supabase API key for client initialization.
+
+        SUPABASE_SERVICE_ROLE_KEY is the primary key (JWT format, compatible
+        with supabase-py v2.8.0). SUPABASE_SECRET_KEY is documented for future
+        SDK upgrades but is NOT compatible with v2.8.0 due to JWT regex
+        validation in the client constructor.
+        """
+        return self.supabase_service_role_key.strip() or self.supabase_secret_key.strip()
+
+    @property
     def supabase_configured(self) -> bool:
-        """Supabase Storage is configured when URL and service role key are set."""
-        return bool(self.supabase_url.strip() and self.supabase_service_role_key.strip())
+        """Supabase Storage is configured when URL and an API key are set."""
+        return bool(self.supabase_url.strip() and self.supabase_api_key.strip())
 
 
 settings = Settings()

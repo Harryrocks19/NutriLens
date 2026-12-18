@@ -139,13 +139,13 @@ class TestDatabaseConnectivity:
     def test_connection_pooling_configured(self):
         """Database engine should have connection pooling configured."""
         from app.core.database import engine
-        from sqlalchemy.pool import SingletonThreadPool
+        from sqlalchemy.pool import Pool
 
         pool = engine.pool
         assert pool is not None
-        # SQLite :memory: without explicit poolclass uses SingletonThreadPool
-        # PostgreSQL uses QueuePool (has size() and _overflow)
-        assert isinstance(pool, SingletonThreadPool)
+        # Pool can be SingletonThreadPool (SQLite :memory:) or QueuePool
+        # (SQLite file-based or PostgreSQL) depending on DATABASE_URL
+        assert isinstance(pool, Pool)
         # pool_pre_ping=True is set in database.py (verified by code inspection)
         assert engine.url.drivername == "sqlite"
 

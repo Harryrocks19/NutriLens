@@ -25,9 +25,56 @@ class TestSupabaseStorageConfig:
         assert isinstance(settings.supabase_url, str)
 
     def test_supabase_service_role_key_field_exists(self):
-        """supabase_service_role_key field should exist on Settings."""
+        """supabase_service_role_key field should exist on Settings (legacy)."""
         assert hasattr(settings, "supabase_service_role_key")
         assert isinstance(settings.supabase_service_role_key, str)
+
+    def test_supabase_secret_key_field_exists(self):
+        """supabase_secret_key field should exist on Settings (newer key naming)."""
+        assert hasattr(settings, "supabase_secret_key")
+        assert isinstance(settings.supabase_secret_key, str)
+
+    def test_supabase_api_key_uses_service_role_key_primary(self):
+        """supabase_api_key should use SUPABASE_SERVICE_ROLE_KEY as primary."""
+        original_url = settings.supabase_url
+        original_secret = settings.supabase_secret_key
+        original_service = settings.supabase_service_role_key
+        settings.supabase_url = "https://test.supabase.co"
+        settings.supabase_secret_key = "test-secret-key"
+        settings.supabase_service_role_key = "test-service-role-key"
+        try:
+            assert settings.supabase_api_key == "test-service-role-key"
+        finally:
+            settings.supabase_url = original_url
+            settings.supabase_secret_key = original_secret
+            settings.supabase_service_role_key = original_service
+
+    def test_supabase_api_key_falls_back_to_secret_key(self):
+        """supabase_api_key should fall back to SUPABASE_SECRET_KEY."""
+        original_url = settings.supabase_url
+        original_secret = settings.supabase_secret_key
+        original_service = settings.supabase_service_role_key
+        settings.supabase_url = "https://test.supabase.co"
+        settings.supabase_secret_key = "test-secret-key"
+        settings.supabase_service_role_key = ""
+        try:
+            assert settings.supabase_api_key == "test-secret-key"
+        finally:
+            settings.supabase_url = original_url
+            settings.supabase_secret_key = original_secret
+            settings.supabase_service_role_key = original_service
+
+    def test_supabase_api_key_empty_when_neither_set(self):
+        """supabase_api_key should return empty string when neither key is set."""
+        original_secret = settings.supabase_secret_key
+        original_service = settings.supabase_service_role_key
+        settings.supabase_secret_key = ""
+        settings.supabase_service_role_key = ""
+        try:
+            assert settings.supabase_api_key == ""
+        finally:
+            settings.supabase_secret_key = original_secret
+            settings.supabase_service_role_key = original_service
 
 
 class TestSupabaseStorageClient:
@@ -39,10 +86,12 @@ class TestSupabaseStorageClient:
         from app.core.exceptions import OcrFailedError
         from app.services.scan_service import _get_supabase_client
 
-        # Temporarily clear settings
+        # Temporarily clear settings (both key names)
         original_url = settings.supabase_url
-        original_key = settings.supabase_service_role_key
+        original_secret = settings.supabase_secret_key
+        original_service = settings.supabase_service_role_key
         settings.supabase_url = ""
+        settings.supabase_secret_key = ""
         settings.supabase_service_role_key = ""
         try:
             with pytest.raises(OcrFailedError) as exc_info:
@@ -50,18 +99,21 @@ class TestSupabaseStorageClient:
             assert "Supabase Storage is not configured" in str(exc_info.value)
         finally:
             settings.supabase_url = original_url
-            settings.supabase_service_role_key = original_key
+            settings.supabase_secret_key = original_secret
+            settings.supabase_service_role_key = original_service
 
     @patch("app.services.scan_service.create_client")
-    def test_get_supabase_client_returns_client_when_configured(self, mock_create_client):
-        """Should return a Supabase client when env vars are set."""
+    def test_get_supabase_client_uses_service_role_key(self, mock_create_client):
+        """Should use SUPABASE_SERVICE_ROLE_KEY as primary key."""
         from app.services.scan_service import _get_supabase_client
         mock_client = MagicMock()
         mock_create_client.return_value = mock_client
 
         original_url = settings.supabase_url
-        original_key = settings.supabase_service_role_key
+        original_secret = settings.supabase_secret_key
+        original_service = settings.supabase_service_role_key
         settings.supabase_url = "https://test.supabase.co"
+        settings.supabase_secret_key = "test-secret-key"
         settings.supabase_service_role_key = "test-service-role-key"
         try:
             client = _get_supabase_client()
@@ -71,7 +123,32 @@ class TestSupabaseStorageClient:
             )
         finally:
             settings.supabase_url = original_url
-            settings.supabase_service_role_key = original_key
+            settings.supabase_secret_key = original_secret
+            settings.supabase_service_role_key = original_service
+
+    @patch("app.services.scan_service.create_client")
+    def test_get_supabase_client_falls_back_to_secret_key(self, mock_create_client):
+        """Should fall back to SUPABASE_SECRET_KEY when service role key not set."""
+        from app.services.scan_service import _get_supabase_client
+        mock_client = MagicMock()
+        mock_create_client.return_value = mock_client
+
+        original_url = settings.supabase_url
+        original_secret = settings.supabase_secret_key
+        original_service = settings.supabase_service_role_key
+        settings.supabase_url = "https://test.supabase.co"
+        settings.supabase_secret_key = "test-secret-key"
+        settings.supabase_service_role_key = ""
+        try:
+            client = _get_supabase_client()
+            assert client == mock_client
+            mock_create_client.assert_called_once_with(
+                "https://test.supabase.co", "test-secret-key"
+            )
+        finally:
+            settings.supabase_url = original_url
+            settings.supabase_secret_key = original_secret
+            settings.supabase_service_role_key = original_service
 
 
 class TestSupabaseStoragePaths:
@@ -109,11 +186,14 @@ class TestSupabaseStorageSecurity:
         assert _SUPABASE_BUCKET == "product-images"
 
     def test_service_role_key_never_in_frontend_code(self):
-        """Verify that supabase_service_role_key is a backend-only setting."""
-        # The key is defined in backend config only; Flutter has no access to it
+        """Verify that Supabase API keys are backend-only settings."""
+        # The keys are defined in backend config only; Flutter has no access to them
+        assert hasattr(settings, "supabase_secret_key")
+        assert isinstance(settings.supabase_secret_key, str)
         assert hasattr(settings, "supabase_service_role_key")
         assert isinstance(settings.supabase_service_role_key, str)
-        # By default it's empty (not configured), never hardcoded
+        # By default they're empty (not configured), never hardcoded
+        assert settings.supabase_secret_key == ""
         assert settings.supabase_service_role_key == ""
 
 
