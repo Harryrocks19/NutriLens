@@ -3,8 +3,8 @@ services:
     name: nutrilens-backend
     env: docker
     repo: https://github.com/Harryrocks19/NutriLens.git
-    dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./
+    dockerfilePath: ./Dockerfile
+    dockerContext: ./backend/
     plan: free
     region: oregon
     envVars:
