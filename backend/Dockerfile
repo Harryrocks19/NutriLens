@@ -25,8 +25,8 @@ USER nutrilens
 
 EXPOSE 8080
 
-# Production command — use entrypoint script that runs migrations first
-# Shell form required so ${PORT} environment variable is expanded by the shell
+# Production command — run entrypoint script via /bin/sh so migrations run
+# before FastAPI starts. No chmod needed; the script is invoked explicitly
+# through the shell interpreter, which also expands ${PORT} and other env vars.
 COPY entrypoint.sh .
-RUN chmod +x entrypoint.sh
-CMD ["./entrypoint.sh"]
+CMD ["/bin/sh", "./entrypoint.sh"]
