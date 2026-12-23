@@ -1,0 +1,248 @@
+"""
+OCR pipeline performance and accuracy tests.
+
+These tests exercise the pure OCR logic (preprocessing, Tesseract invocation
+counting, downscaling, field extraction, confidence) without requiring a live
+database, Supabase storage, or network access.
+"""
+import os
+import tempfile
+from io import BytesIO
+from unittest.mock import patch
+
+from app.services.nutrition_service import NutritionExtractor
+from app.services.scan_service import ScanService
+
+# ── Helpers ──────────────────────────────────────────────────────────────
+
+def _make_image_bytes(width: int, height: int) -> BytesIO:
+    from PIL import Image
+    img = Image.new("RGB", (width, height), color="white")
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+def _fake_tesseract_data(text: str, conf: float = 90.0) -> dict:
+    """Return a fake pytesseract.image_to_data result (plain dict) for [text]."""
+    words = text.split()
+    return {
+        "text": words + [""] * 5,
+        "conf": [float(conf)] * len(words) + [-1] * 5,
+    }
+
+
+# ── Downscaling (memory guard) ─────────────────────────────────────────
+
+def test_downscale_for_ocr_bounds_large_image():
+    from PIL import Image
+
+    from app.services.scan_service import _OCR_MAX_IMAGE_DIMENSION
+    svc = ScanService.__new__(ScanService)
+    big = Image.new("RGB", (4000, 3000))
+    out = svc._downscale_for_ocr(big)
+    assert max(out.size) <= _OCR_MAX_IMAGE_DIMENSION
+    # Aspect ratio preserved (no crop).
+    assert abs(out.size[0] / out.size[1] - 4000 / 3000) < 0.01
+
+
+def test_downscale_for_ocr_leaves_small_image_untouched():
+    from PIL import Image
+    svc = ScanService.__new__(ScanService)
+    small = Image.new("RGB", (800, 600))
+    out = svc._downscale_for_ocr(small)
+    assert out.size == (800, 600)
+
+
+# ── Tesseract invocation counting (performance) ────────────────────────
+
+def _write_temp_png() -> str:
+    from PIL import Image
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    Image.new("RGB", (400, 200), color="white").save(path, format="PNG")
+    return path
+
+
+@patch("pytesseract.image_to_data")
+def test_ocr_pipeline_primary_pass_only_one_tesseract_call(mock_image_to_data):
+    """Primary pass should make a single Tesseract call when it is sufficient."""
+    mock_image_to_data.return_value = _fake_tesseract_data(
+        "NESTLE MAGGI 2-MINUTE NOODLES Energy 380 kcal Total Fat 14 g Protein 9 g"
+    )
+    svc = ScanService.__new__(ScanService)
+    out = svc._run_ocr_pipeline(_write_temp_png())
+    # One call for the primary grayscale/PSM-6 pass.
+    assert mock_image_to_data.call_count == 1, mock_image_to_data.call_count
+    assert out["raw_text"]
+    assert out["_ocr_variant"] == "grayscale_autocontrast"
+    assert out["_ocr_psm"] == "6"
+
+
+@patch("pytesseract.image_to_data")
+def test_ocr_pipeline_escalates_only_when_needed(mock_image_to_data):
+    """Escalation variants run only when the primary pass is poor."""
+    # Primary pass: low confidence + no nutrition keywords -> escalate.
+    mock_image_to_data.side_effect = [
+        _fake_tesseract_data("blurry garbled", conf=30.0),  # primary
+        _fake_tesseract_data(
+            "NESTLE MAGGI NOODLES Energy 380 kcal Fat 14 g Protein 9 g",
+            conf=85.0,
+        ),  # escalation
+    ]
+    svc = ScanService.__new__(ScanService)
+    out = svc._run_ocr_pipeline(_write_temp_png())
+    from app.services.scan_service import _MAX_TESSERACT_CALLS
+    assert mock_image_to_data.call_count <= _MAX_TESSERACT_CALLS
+    assert out["raw_text"]
+
+
+@patch("pytesseract.image_to_data")
+def test_ocr_pipeline_hard_cap_on_tesseract_calls(mock_image_to_data):
+    """Never exceed _MAX_TESSERACT_CALLS Tesseract invocations per image."""
+    # Always return poor results so escalation keeps trying.
+    mock_image_to_data.return_value = _fake_tesseract_data("x", conf=10.0)
+    svc = ScanService.__new__(ScanService)
+    from app.services.scan_service import _MAX_TESSERACT_CALLS
+    svc._run_ocr_pipeline(_write_temp_png())
+    assert mock_image_to_data.call_count <= _MAX_TESSERACT_CALLS
+
+
+# ── Field extraction accuracy ──────────────────────────────────────────
+
+def test_extract_product_info_never_conflates_brand_and_product():
+    cases = [
+        ("NESTLE\nMAGGI 2-MINUTE NOODLES", "MAGGI 2-MINUTE NOODLES", "NESTLE"),
+        ("SAFFOLA\nMasala Oats", "Masala Oats", "SAFFOLA"),
+        ("Kissan\nMixed Fruit Jam", "Mixed Fruit Jam", "Kissan"),
+    ]
+    for text, expected_product, expected_brand in cases:
+        product, brand = ScanService._extract_product_info_improved(text)
+        assert product == expected_product, (text, product, brand)
+        assert brand == expected_brand, (text, brand)
+        assert product != brand
+
+
+def test_extract_product_info_handles_missing_brand():
+    product, brand = ScanService._extract_product_info_improved(
+        "Just a plain product description"
+    )
+    assert product is not None
+    # No brand-like line -> brand may be None; never equals product.
+    assert brand != product
+
+
+# ── Confidence reflects actual extraction ──────────────────────────────
+
+def test_calculate_ocr_confidence_low_when_nutrition_missing():
+    svc = ScanService.__new__(ScanService)
+    conf, comps = svc._calculate_ocr_confidence(
+        "SOME RANDOM TEXT WITHOUT NUTRITION",
+        0.9,
+        product_name="Widget",
+        brand="Acme",
+        nutrition_raw=None,
+    )
+    assert comps["nutrition"] == 0.0
+    assert conf < 0.7  # low because nutrition is missing
+
+
+def test_calculate_ocr_confidence_higher_when_nutrition_present():
+    svc = ScanService.__new__(ScanService)
+    import json
+    nutrition = json.dumps({"energy_kcal": 380.0, "total_fat_g": 14.0})
+    conf, comps = svc._calculate_ocr_confidence(
+        "NUTRITION INFORMATION Energy 380 kcal Total Fat 14 g",
+        0.9,
+        product_name="Widget",
+        brand="Acme",
+        nutrition_raw=nutrition,
+    )
+    assert comps["nutrition"] > 0.0
+    assert conf > 0.5
+
+
+# ── Nutrition extraction: missing values are null, never invented ──────
+
+def test_extractor_missing_values_are_null_not_zero():
+    extractor = NutritionExtractor()
+    result = extractor.extract("Energy: 200 kcal, Protein: 5.0 g")
+    fields = result["fields"]
+    assert fields["total_fat_g"]["value"] is None
+    assert fields["sugar_g"]["value"] is None
+    assert fields["sodium_mg"]["value"] is None
+    assert fields["energy_kcal"]["value"] == 200.0
+
+
+def test_extractor_indian_label_full_extraction():
+    extractor = NutritionExtractor()
+    text = """
+    NUTRITION INFORMATION PER 100G
+    Energy: 450 kcal
+    Total Fat: 15.0 g
+    Saturated Fat: 5.0 g
+    Trans Fat: 0.5 g
+    Carbohydrate: 65.0 g
+    Sugar: 25.0 g
+    Added Sugar: 5.0 g
+    Protein: 8.0 g
+    Sodium: 320 mg
+    """
+    result = extractor.extract(text)
+    f = result["fields"]
+    assert f["energy_kcal"]["value"] == 450.0
+    assert f["total_fat_g"]["value"] == 15.0
+    assert f["saturated_fat_g"]["value"] == 5.0
+    assert f["trans_fat_g"]["value"] == 0.5
+    assert f["total_carbs_g"]["value"] == 65.0
+    assert f["sugar_g"]["value"] == 25.0
+    assert f["added_sugar_g"]["value"] == 5.0
+    assert f["protein_g"]["value"] == 8.0
+    assert f["sodium_mg"]["value"] == 320.0
+    assert result["overall_confidence"] > 0.5
+
+
+def test_extractor_per_serving_normalization():
+    extractor = NutritionExtractor()
+    text = """
+    Serving size: 30g
+    Energy: 135 kcal
+    Total Fat: 4.5 g
+    """
+    result = extractor.extract(text)
+    assert result["serving"]["value"] == 30.0
+    per_100g = result.get("per_100g", {})
+    assert per_100g.get("energy_kcal") == 450.0
+    assert per_100g.get("total_fat_g") == 15.0
+
+
+def test_extractor_kj_to_kcal_conversion():
+    extractor = NutritionExtractor()
+    result = extractor.extract("Energy: 1884 kJ")
+    kcal = result["fields"]["energy_kcal"]["value"]
+    assert kcal is not None
+    assert abs(kcal - 450.3) < 1.0
+    assert result["fields"]["energy_kcal"]["status"] == "converted"
+
+
+def test_extractor_sugar_exceeds_carbs_flagged():
+    extractor = NutritionExtractor()
+    result = extractor.extract("Total Carbohydrate: 10.0 g, Sugar: 15.0 g")
+    assert result["fields"]["sugar_g"]["status"] == "inconsistent"
+    assert result["fields"]["total_carbs_g"]["status"] == "inconsistent"
+
+
+def test_extractor_indian_ingredient_terms_and_allergens():
+    extractor = NutritionExtractor()
+    text = """
+    INGREDIENTS: MAIDA (WHEAT FLOUR), PALM OIL, SUGAR, MILK SOLIDS, PISTACHIO (PISTA)
+    NUTRITION PER 100G: Energy 450 kcal, Fat 18g, Carbs 60g, Protein 8g
+    """
+    result = extractor.extract(text)
+    assert result["fields"]["energy_kcal"]["value"] == 450.0
+    from app.services.nutrition_service import detect_allergens
+    allergens = detect_allergens(text)
+    assert "wheat" in allergens
+    assert "milk" in allergens
+    assert "tree_nuts" in allergens

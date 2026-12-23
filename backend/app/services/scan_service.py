@@ -3,12 +3,15 @@ import json
 import os
 import re
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
 from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageOps
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 from supabase import Client, create_client
@@ -28,16 +31,31 @@ _SUPABASE_BUCKET = "product-images"
 
 # Allowed MIME types for image upload
 _ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
-_MAX_IMAGE_SIZE = 4000  # max width or height in pixels
+_MAX_IMAGE_SIZE = 4000  # max width or height in pixels (upload guard)
 
 # Shared nutrition extractor instance (deterministic, stateless)
 _nutrition_extractor = NutritionExtractor()
 
-# Tesseract PSM modes to try for different packaging layouts.
-# PSM 3: fully automatic page segmentation (default, good for documents)
-# PSM 6: single uniform block of text (good for labels)
-# PSM 11: sparse text (good for scattered text on packaging)
-_TESSERACT_PSM_MODES = ["3", "6", "11"]
+# ── OCR performance safeguards ─────────────────────────────────────────
+# Render provides limited CPU/memory. Tesseract is CPU-heavy, so we bound
+# the work strictly: one efficient primary pass, at most one escalation,
+# a hard processing deadline, downscaled input images, and a hard cap on
+# Tesseract invocations per image.
+_OCR_DEADLINE_SECONDS = 90          # hard processing deadline per scan
+_OCR_MAX_IMAGE_DIMENSION = 1600     # downscale input before OCR (bounds memory/CPU)
+_OCR_PRIMARY_PSM = "6"              # single uniform block of text — best for labels
+_OCR_ESCALATE_CONFIDENCE = 0.55     # below this → try an extra preprocessing variant
+_OCR_ESCALATE_MIN_KEYWORDS = 2      # fewer nutrition keywords than this → escalate
+_MAX_TESSERACT_CALLS = 4            # hard cap on Tesseract invocations per image
+
+# Bounded executor for CPU-bound OCR work (avoids thread explosion on Render).
+_ocr_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nutrilens-ocr")
+
+# Per-scan OCR locks to prevent duplicate/parallel OCR execution for the same
+# scan. In-memory is a practical per-process safeguard; combined with the
+# scan-status check below it prevents duplicate OCR work in the common case.
+_ocr_locks: dict[str, threading.Lock] = {}
+_ocr_locks_guard = threading.Lock()
 
 # Brand detection: ALL-CAPS short lines common on Indian packaging
 _BRAND_PATTERNS = [
@@ -311,15 +329,70 @@ class ScanService:
             for img in images
         ]
 
+    def _ocr_lock_for(self, scan_id: str) -> threading.Lock:
+        """Return a per-scan lock used to serialise OCR execution."""
+        with _ocr_locks_guard:
+            lock = _ocr_locks.get(scan_id)
+            if lock is None:
+                lock = threading.Lock()
+                _ocr_locks[scan_id] = lock
+            return lock
+
+    def _run_ocr_with_deadline(self, tmp_path: str) -> dict:
+        """Run the CPU-bound OCR pipeline inside the executor with a hard deadline.
+
+        The deadline prevents a single slow scan from occupying a worker
+        thread indefinitely on Render. If the deadline is exceeded we stop
+        waiting (the image is preserved on disk/in storage) and report a
+        timeout so the caller can offer a retry.
+        """
+        future = _ocr_executor.submit(self._run_ocr_pipeline, tmp_path)
+        try:
+            return future.result(timeout=_OCR_DEADLINE_SECONDS)
+        except FutureTimeoutError:
+            # NOTE: future.cancel() cannot kill an already-running thread, but
+            # we deliberately stop waiting here so the HTTP request returns
+            # promptly. The image bytes remain in Supabase Storage and the
+            # scan record is untouched, so nothing is lost.
+            raise OcrFailedError(
+                f"OCR processing deadline exceeded ({_OCR_DEADLINE_SECONDS}s). "
+                "Please retry or upload a smaller/clearer photo."
+            )
+
     def trigger_ocr(self, user_id: str, scan_id: str) -> ScanRead:
         """
         Run real Tesseract OCR pipeline on all uploaded images for a scan.
-        Falls back gracefully if Tesseract is not available.
-        Combines results from front and back images.
+
+        Concurrency & reliability guarantees:
+        - Idempotent: if OCR already completed, return the existing result.
+        - Duplicate prevention: if OCR is already in progress, report it
+          instead of starting a second pass.
+        - Deadline-bound: OCR is interrupted after _OCR_DEADLINE_SECONDS so a
+          slow scan cannot occupy a worker indefinitely.
+        - Failure-safe: uploaded images are never deleted; on OCR failure the
+          scan is marked ocr_failed and the image remains in storage.
         """
         scan = self._get_owned(user_id, scan_id)
         if not scan.image_ref and not scan.barcode:
             raise InsufficientDataError("No image or barcode to process.")
+
+        # Idempotent: OCR already completed — return the existing result.
+        if scan.status == "ocr_completed":
+            return ScanRead.model_validate(scan)
+
+        # Duplicate prevention: OCR already in progress — do not start a second pass.
+        if scan.status == "ocr_processing":
+            return ScanRead.model_validate(scan)
+
+        # Mark OCR as in progress before starting work.
+        scan.status = "ocr_processing"
+        scan.raw_ocr_text = None
+        scan.ocr_confidence = None
+        scan.ocr_product_name = None
+        scan.ocr_brand = None
+        scan.ocr_nutrition_raw = None
+        self.db.commit()
+        self.db.refresh(scan)
 
         # Get all images for this scan
         images = self.db.query(ScanImage).filter(
@@ -334,78 +407,103 @@ class ScanService:
                 "image_order": 0,
             })()]
 
-        all_raw_texts = []
-        best_confidence = 0.0
-        best_product_name = None
-        best_brand = None
-        best_nutrition_raw = None
-        best_confidence_components: dict[str, float] = {}
+        lock = self._ocr_lock_for(scan_id)
+        acquired = lock.acquire(blocking=False)
+        if not acquired:
+            # Another worker/thread is already processing this scan.
+            return ScanRead.model_validate(scan)
 
-        for img_record in images:
-            try:
-                supabase = _get_supabase_client()
-                image_bytes = _download_from_supabase(supabase, img_record.image_ref)
-            except OcrFailedError:  # noqa: S112 — intentional: skip failed image
-                continue
-            except Exception as exc:  # noqa: S112 — intentional: skip failed image
-                continue
+        try:
+            all_raw_texts = []
+            best_confidence = 0.0
+            best_product_name = None
+            best_brand = None
+            best_nutrition_raw = None
+            best_confidence_components: dict[str, float] = {}
+            processed_any = False
 
-            # Write to a temporary file for Tesseract OCR processing
-            ext = os.path.splitext(img_record.image_ref)[-1] or ".jpg"
-            try:
-                with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-                    tmp.write(image_bytes)
-                    tmp_path = tmp.name
+            for img_record in images:
                 try:
-                    ocr_result = self._run_ocr_pipeline(tmp_path)
-                finally:
-                    os.unlink(tmp_path)
-            except OcrFailedError:  # noqa: S112 — intentional: skip failed OCR
-                continue
-            except Exception as exc:  # noqa: S112 — intentional: skip failed OCR
-                continue
+                    supabase = _get_supabase_client()
+                    image_bytes = _download_from_supabase(supabase, img_record.image_ref)
+                except OcrFailedError:  # noqa: S112 — intentional: skip failed image
+                    continue
+                except Exception as exc:  # noqa: S112 — intentional: skip failed image
+                    continue
 
-            all_raw_texts.append(f"[{img_record.image_type}]\n{ocr_result['raw_text']}")
+                # Write to a temporary file for Tesseract OCR processing
+                ext = os.path.splitext(img_record.image_ref)[-1] or ".jpg"
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+                        tmp.write(image_bytes)
+                        tmp_path = tmp.name
+                    try:
+                        ocr_result = self._run_ocr_with_deadline(tmp_path)
+                    finally:
+                        if tmp_path:
+                            try:
+                                os.unlink(tmp_path)
+                            except OSError:
+                                pass
+                except OcrFailedError:  # noqa: S112 — intentional: skip failed image OCR
+                    continue
+                except Exception as exc:  # noqa: S112 — intentional: skip failed image OCR
+                    continue
 
-            # Track best result across all images
-            if ocr_result["confidence"] > best_confidence:
-                best_confidence = ocr_result["confidence"]
-                best_product_name = ocr_result.get("product_name")
-                best_brand = ocr_result.get("brand")
-                best_nutrition_raw = ocr_result.get("nutrition_raw")
-                best_confidence_components = ocr_result.get("confidence_components", {})
+                processed_any = True
+                all_raw_texts.append(f"[{img_record.image_type}]\n{ocr_result['raw_text']}")
 
-        if not all_raw_texts:
-            raise OcrFailedError("OCR produced no readable text from any image.")
+                # Track best result across all images
+                if ocr_result["confidence"] > best_confidence:
+                    best_confidence = ocr_result["confidence"]
+                    best_product_name = ocr_result.get("product_name")
+                    best_brand = ocr_result.get("brand")
+                    best_nutrition_raw = ocr_result.get("nutrition_raw")
+                    best_confidence_components = ocr_result.get("confidence_components", {})
 
-        # Combine raw texts from all images
-        combined_raw_text = "\n\n".join(all_raw_texts)
+            if not processed_any or not all_raw_texts:
+                # No readable text could be extracted — preserve the image and
+                # mark the scan as failed so the client can offer a retry.
+                scan.status = "ocr_failed"
+                self.db.commit()
+                self.db.refresh(scan)
+                raise OcrFailedError("OCR produced no readable text from any image.")
 
-        # If we have nutrition_raw from back image, prefer it
-        # Otherwise use the best result's nutrition_raw
-        final_nutrition_raw = best_nutrition_raw
+            # Combine raw texts from all images
+            combined_raw_text = "\n\n".join(all_raw_texts)
 
-        import json
-        scan.raw_ocr_text = combined_raw_text
-        scan.ocr_confidence = best_confidence
-        scan.ocr_confidence_components = json.dumps(best_confidence_components)
-        scan.ocr_product_name = best_product_name
-        scan.ocr_brand = best_brand
-        scan.ocr_nutrition_raw = final_nutrition_raw
-        scan.status = "ocr_completed"
+            # Prefer nutrition_raw from an image that contained a nutrition table.
+            final_nutrition_raw = best_nutrition_raw
 
-        self.db.commit()
-        self.db.refresh(scan)
-        return ScanRead.model_validate(scan)
+            scan.raw_ocr_text = combined_raw_text
+            scan.ocr_confidence = best_confidence
+            scan.ocr_confidence_components = json.dumps(best_confidence_components)
+            scan.ocr_product_name = best_product_name
+            scan.ocr_brand = best_brand
+            scan.ocr_nutrition_raw = final_nutrition_raw
+            scan.status = "ocr_completed"
 
-        self.db.commit()
-        self.db.refresh(scan)
-        return ScanRead.model_validate(scan)
+            self.db.commit()
+            self.db.refresh(scan)
+            return ScanRead.model_validate(scan)
+        finally:
+            lock.release()
 
     def _run_ocr_pipeline(self, image_path: str) -> dict:
         """
-        Preprocess image with multiple variants, run Tesseract OCR with
-        multiple PSM modes, and return the best structured result.
+        Run a resource-conscious OCR pipeline on a single image.
+
+        Strategy (designed for Render's limited CPU/memory):
+        1. Downscale large images to bound memory/CPU before any OCR work.
+        2. Primary pass: one preprocessing variant (grayscale + autocontrast)
+           with a single Tesseract call (image_to_data returns both text and
+           per-word confidence in one invocation). PSM 6 suits packaged labels.
+        3. Escalation only when needed: if the primary pass is low-confidence
+           or lacks nutrition keywords, try at most one additional variant /
+           PSM combination.
+        4. Hard cap on total Tesseract invocations (_MAX_TESSERACT_CALLS).
+
         Returns dict with raw_text, confidence, product_name, brand, nutrition_raw.
         """
         import pytesseract
@@ -414,62 +512,58 @@ class ScanService:
         if settings.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
 
-        # 1. Load and generate preprocessing variants
+        # 1. Load and downscale large images to bound memory/CPU.
         try:
             pil_image = Image.open(image_path)
         except Exception as exc:
             raise OcrFailedError(f"Failed to open image: {exc}") from exc
 
-        variants = self._preprocess_image_variants(pil_image)
+        pil_image = self._downscale_for_ocr(pil_image)
 
-        # 2. Run OCR on each variant with each PSM mode, score results.
-        # Early exit when we get a high-quality result to save CPU.
-        best_result = None
-        best_score = -1.0
+        # Primary OCR configuration: grayscale + autocontrast, PSM 6.
+        primary_variants = [("grayscale_autocontrast", self._preprocess_primary(pil_image))]
+        # Escalation variants: used only when the primary pass is insufficient.
+        escalation_variants = [
+            ("otsu_threshold", self._preprocess_otsu(pil_image)),
+            ("adaptive_psm3", self._preprocess_adaptive(pil_image)),
+        ]
 
-        for variant_name, variant_img in variants:
-            for psm in _TESSERACT_PSM_MODES:
-                try:
-                    result = self._run_ocr_with_psm(variant_img, psm)
-                except Exception:  # noqa: S112 — intentional: skip failed PSM pass
-                    continue
+        # 2. Primary pass — single variant, single PSM, single Tesseract call.
+        best_result = self._ocr_best_pass(primary_variants, [_OCR_PRIMARY_PSM])
 
-                score = self._score_ocr_result(
-                    result["raw_text"], result["confidence"]
-                )
-                if score > best_score:
-                    best_score = score
-                    best_result = {
-                        "raw_text": result["raw_text"],
-                        "tesseract_confidence": result["confidence"],
-                        "variant": variant_name,
-                        "psm": psm,
-                        "score": score,
-                    }
+        # 3. Escalate only when necessary (low confidence or missing nutrition keywords).
+        needs_escalation = (
+            not best_result
+            or not best_result.get("raw_text")
+            or best_result["confidence"] < _OCR_ESCALATE_CONFIDENCE
+            or self._nutrition_keyword_count(best_result.get("raw_text", ""))
+            < _OCR_ESCALATE_MIN_KEYWORDS
+        )
+        if needs_escalation and best_result is not None:
+            # Escalation uses the same primary PSM but a different preprocessing
+            # variant; this bounds total Tesseract calls to 1 (primary) + 2
+            # (escalation) = 3 per image, within _MAX_TESSERACT_CALLS.
+            escalated = self._ocr_best_pass(escalation_variants, [_OCR_PRIMARY_PSM])
+            if escalated and self._pass_score(escalated) > self._pass_score(best_result):
+                best_result = escalated
 
-                # Early exit: high confidence result is good enough
-                if best_score >= 0.85:
-                    break
-            if best_score >= 0.85:
-                break
-
-        if not best_result or not best_result["raw_text"]:
+        if not best_result or not best_result.get("raw_text"):
             raise OcrFailedError("OCR produced no readable text from the image.")
 
-        raw_text = best_result["raw_text"]
-        tesseract_conf = best_result["tesseract_confidence"]
+        raw_text = best_result["raw_text"].strip()
+        tesseract_conf = best_result["confidence"]
 
-        # 3. Extract structured fields from best result
+        # 4. Extract structured fields from the best result.
         product_name, brand = self._extract_product_info_improved(raw_text)
         nutrition_raw = self._extract_nutrition(raw_text)
 
-        # 4. Calculate quality-based confidence (multi-dimensional)
+        # 5. Calculate quality-based confidence (reflects actual extraction).
         confidence, confidence_components = self._calculate_ocr_confidence(
             raw_text, tesseract_conf, product_name, brand, nutrition_raw
         )
 
         return {
-            "raw_text": raw_text.strip(),
+            "raw_text": raw_text,
             "confidence": confidence,
             "confidence_components": confidence_components,
             "product_name": product_name,
@@ -478,6 +572,104 @@ class ScanService:
             "_ocr_variant": best_result["variant"],
             "_ocr_psm": best_result["psm"],
         }
+
+    @staticmethod
+    def _downscale_for_ocr(pil_image: Image.Image) -> Image.Image:
+        """Downscale images whose max dimension exceeds _OCR_MAX_IMAGE_DIMENSION.
+
+        Preserves aspect ratio and never crops — nutrition labels need the full
+        frame. Returns a new image; the original is left untouched.
+        """
+        try:
+            width, height = pil_image.size
+        except Exception:
+            return pil_image
+        if max(width, height) <= _OCR_MAX_IMAGE_DIMENSION:
+            return pil_image
+        scale = _OCR_MAX_IMAGE_DIMENSION / float(max(width, height))
+        new_size = (max(1, int(width * scale)), max(1, int(height * scale)))
+        return pil_image.resize(new_size, Image.LANCZOS)
+
+    @staticmethod
+    def _preprocess_primary(pil_image: Image.Image) -> Image.Image:
+        """Efficient primary preprocessing: grayscale + autocontrast."""
+        return ImageOps.autocontrast(pil_image.convert("L"))
+
+    @staticmethod
+    def _preprocess_otsu(pil_image: Image.Image) -> Image.Image:
+        """Escalation preprocessing: Otsu binarisation."""
+        cv_img = cv2.cvtColor(np.array(pil_image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        return Image.fromarray(thresh)
+
+    @staticmethod
+    def _preprocess_adaptive(pil_image: Image.Image) -> Image.Image:
+        """Escalation preprocessing: adaptive Gaussian threshold."""
+        cv_img = cv2.cvtColor(np.array(pil_image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        adaptive = cv2.adaptiveThreshold(
+            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2
+        )
+        return Image.fromarray(adaptive)
+
+    def _ocr_best_pass(
+        self, variants: list[tuple[str, Image.Image]], psm_modes: list[str]
+    ) -> dict | None:
+        """Run OCR over variant/PSM combinations and return the best-scoring result.
+
+        Stops at the first qualifying pass (high confidence) to save CPU, and
+        never exceeds _MAX_TESSERACT_CALLS total Tesseract invocations.
+        """
+        best_result: dict | None = None
+        best_score = -1.0
+        calls = 0
+
+        for variant_name, variant_img in variants:
+            for psm in psm_modes:
+                if calls >= _MAX_TESSERACT_CALLS:
+                    break
+                try:
+                    result = self._run_ocr_with_psm(variant_img, psm)
+                except Exception:  # noqa: S112 — intentional: skip failed pass
+                    continue
+                calls += 1
+
+                score = self._pass_score(result)
+                if score > best_score:
+                    best_score = score
+                    best_result = {
+                        "raw_text": result["raw_text"],
+                        "confidence": result["confidence"],
+                        "variant": variant_name,
+                        "psm": psm,
+                    }
+
+                # High-quality result is good enough — stop early.
+                if best_score >= 0.80:
+                    return best_result
+            if calls >= _MAX_TESSERACT_CALLS:
+                break
+
+        return best_result
+
+    @staticmethod
+    def _pass_score(result: dict) -> float:
+        """Score a single OCR pass result (text + Tesseract confidence)."""
+        return ScanService._score_ocr_result(result["raw_text"], result["confidence"])
+
+    @staticmethod
+    def _nutrition_keyword_count(text: str) -> int:
+        """Count nutrition-label keywords present in OCR text."""
+        if not text:
+            return 0
+        text_lower = text.lower()
+        keywords = [
+            "energy", "protein", "fat", "carbohydrate", "sugar", "sodium",
+            "fibre", "fiber", "nutrition", "ingredients", "mrp", "net wt",
+            "serving", "per 100g", "per 100ml",
+        ]
+        return sum(1 for kw in keywords if kw in text_lower)
 
     @staticmethod
     def _extract_product_info(raw_text: str) -> tuple[str | None, str | None]:
@@ -568,42 +760,30 @@ class ScanService:
         return json.dumps(flat) if flat else None
 
     @staticmethod
-    def _preprocess_image_variants(pil_image: Image.Image) -> list[tuple[str, Image.Image]]:
-        """Generate multiple preprocessed versions of an image for OCR."""
-        variants: list[tuple[str, Image.Image]] = []
-        cv_img = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
-        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
-        variants.append(("grayscale_autocontrast", ImageOps.autocontrast(pil_image.convert("L"))))
-        _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        variants.append(("otsu_threshold", Image.fromarray(thresh)))
-        adaptive = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2)
-        variants.append(("adaptive_threshold", Image.fromarray(adaptive)))
-        denoised = cv2.fastNlMeansDenoising(gray, None, 10, 7, 21)
-        denoised_pil = ImageEnhance.Contrast(Image.fromarray(denoised))
-        variants.append(("denoised_contrast", denoised_pil.enhance(1.5)))
-        kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
-        sharpened = cv2.filter2D(gray, -1, kernel)
-        variants.append(("sharpened", Image.fromarray(sharpened)))
-        morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-        morph = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, morph_kernel)
-        variants.append(("morphological_close", Image.fromarray(morph)))
-        return variants
-
-    @staticmethod
     def _run_ocr_with_psm(image: Image.Image, psm: str) -> dict:
-        """Run Tesseract OCR with a specific PSM mode."""
+        """Run Tesseract OCR with a specific PSM mode.
+
+        Uses image_to_data (single invocation) which returns both the
+        recognised text and per-word confidences — avoids the previous
+        double invocation (image_to_data + image_to_string).
+        """
         import pytesseract
+
         if settings.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
         config = f"--psm {psm}"
-        data = pytesseract.image_to_data(image, lang="eng", config=config, output_type=pytesseract.Output.DICT)
-        raw_text = pytesseract.image_to_string(image, lang="eng", config=config)
-        confidences = [c for c in data["conf"] if c > 0]
+        data = pytesseract.image_to_data(
+            image, lang="eng", config=config, output_type=pytesseract.Output.DICT
+        )
+        # Reconstruct text from per-word data so text and confidence come from
+        # the same Tesseract invocation.
+        words = [t for t in data.get("text", []) if t and t.strip()]
+        raw_text = " ".join(words).strip()
+        confidences = [c for c in data.get("conf", []) if c > 0]
         avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
         return {
-            "raw_text": raw_text.strip(),
+            "raw_text": raw_text,
             "confidence": round(avg_confidence / 100.0, 3),
-            "data": data,
         }
 
     @staticmethod

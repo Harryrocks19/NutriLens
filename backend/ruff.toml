@@ -10,5 +10,6 @@ known-first-party = ["app"]
 
 [lint.per-file-ignores]
 "tests/test_api.py" = ["S101"]
+"tests/test_ocr_pipeline.py" = ["S101"]
 
 [format]
