@@ -1,4 +1,5 @@
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, File, Query, UploadFile, status
+from fastapi.responses import JSONResponse
 
 from app.core.dependencies import CurrentUserId, DbSession
 from app.core.responses import success
@@ -44,16 +45,23 @@ def delete_scan(scan_id: str, user_id: CurrentUserId, db: DbSession):
 
 
 @router.post("/{scan_id}/image", summary="Upload label image")
-
-
-@router.post("/{scan_id}/image", summary="Upload label image")
 async def upload_image(
     scan_id: str,
     user_id: CurrentUserId,
     db: DbSession,
     file: UploadFile = File(...),
 ):
-    content = await file.read(_MAX_IMAGE_BYTES)
+    content = await file.read(_MAX_IMAGE_BYTES + 1)
+    if len(content) > _MAX_IMAGE_BYTES:
+        return JSONResponse(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            content={
+                "error": {
+                    "code": "PAYLOAD_TOO_LARGE",
+                    "message": "Image is too large. Please try another photo or reduce its size.",
+                }
+            },
+        )
     return success(ScanService(db).save_image(
         user_id, scan_id, content, file.filename or "label.jpg",
         content_type=file.content_type,

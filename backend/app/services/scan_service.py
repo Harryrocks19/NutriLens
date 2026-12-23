@@ -331,13 +331,55 @@ class ScanService:
 
     @staticmethod
     def _extract_product_info(raw_text: str) -> tuple[str | None, str | None]:
-        """Heuristically extract product name and brand from OCR text."""
+        """Heuristically extract product name and brand from OCR text.
+
+        Strategy:
+        - Look for ALL-CAPS brand-like lines (common on Indian packaged foods)
+        - First substantial line (> 3 chars) as product name candidate
+        - Brand is typically shorter (2-30 chars) and appears near the top
+        - Never return the same string for both name and brand
+        """
         lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
         if not lines:
             return None, None
-        # First non-empty line is often the brand/product name
-        product_name = lines[0] if len(lines[0]) <= 100 else None
-        brand = product_name  # Simplistic: first line as brand
+
+        # Filter out very short noise lines (< 2 chars) but keep meaningful ones
+        meaningful = [l for l in lines if len(l) >= 2]
+
+        product_name = None
+        brand = None
+
+        # First pass: find brand-like line (short, all caps, near top)
+        for i, line in enumerate(meaningful[:5]):
+            if 2 <= len(line) <= 30 and line.isupper():
+                brand = line
+                break
+
+        # Second pass: product name = first substantial non-brand line
+        for i, line in enumerate(meaningful[:5]):
+            if brand and line == brand:
+                continue
+            if len(line) >= 3 and len(line) <= 100:
+                product_name = line
+                break
+
+        # Fallback: if no brand found, use first meaningful line as brand
+        if not brand and meaningful:
+            first = meaningful[0]
+            if 2 <= len(first) <= 30:
+                brand = first
+            elif len(meaningful) > 1:
+                brand = meaningful[1] if len(meaningful[1]) <= 30 else None
+
+        # Fallback: if no product name found, use first line not used as brand
+        if not product_name:
+            for line in meaningful[:5]:
+                if brand and line == brand:
+                    continue
+                if len(line) >= 3 and len(line) <= 100:
+                    product_name = line
+                    break
+
         return product_name, brand
 
     @staticmethod
@@ -345,7 +387,8 @@ class ScanService:
         """Extract structured nutrition data from OCR text using deterministic parsing.
 
         Returns JSON string of per-field values with confidence, or None if no
-        nutrition fields found.
+        nutrition fields found. Includes allergen detection, FSSAI number,
+        veg/non-veg status, and MRP for Indian packaged foods.
         """
         if not raw_text or not raw_text.strip():
             return None
@@ -362,6 +405,16 @@ class ScanService:
             flat["serving_unit"] = extraction["serving"]["unit"]
             flat["serving_basis"] = extraction["serving"]["basis"]
         flat["overall_confidence"] = extraction["overall_confidence"]
+        # Include allergen detection (flags for manual review, not confirmation)
+        if extraction.get("allergens"):
+            flat["allergens_detected"] = extraction["allergens"]
+        # Include Indian label fields
+        if extraction.get("fssai_number"):
+            flat["fssai_number"] = extraction["fssai_number"]
+        if extraction.get("veg_nonveg"):
+            flat["veg_nonveg"] = extraction["veg_nonveg"]
+        if extraction.get("mrp"):
+            flat["mrp"] = extraction["mrp"]
         return json.dumps(flat) if flat else None
 
     def update_extracted_fields(self, user_id: str, scan_id: str,

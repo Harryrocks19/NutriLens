@@ -41,4 +41,4 @@ class ExtractedFieldsUpdate(BaseModel):
     product_name: str | None = None
     brand: str | None = None
     ingredients_raw: str | None = None
-    nutrition_raw: dict | None = None
+    nutrition_raw: str | dict | None = None
