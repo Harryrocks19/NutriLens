@@ -17,6 +17,8 @@ pytest==8.3.4
 pytest-asyncio==0.24.0
 anyio==4.6.2
 pytest-cov==7.1.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
 
 # Linting
 ruff==0.17.7

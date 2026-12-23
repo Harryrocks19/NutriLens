@@ -18,6 +18,7 @@ class Scan(Base, UUIDPrimaryKey, TimestampMixin):
     barcode: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     image_ref: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ocr_confidence_components: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
     status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False, index=True)
     raw_ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     ocr_product_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
@@ -27,3 +28,23 @@ class Scan(Base, UUIDPrimaryKey, TimestampMixin):
     analysis_results: Mapped[list["AnalysisResult"]] = relationship(  # noqa: F821
         "AnalysisResult", back_populates="scan", cascade="all, delete-orphan"
     )
+    images: Mapped[list["ScanImage"]] = relationship(  # noqa: F821
+        "ScanImage", back_populates="scan", cascade="all, delete-orphan"
+    )
+
+
+class ScanImage(Base, UUIDPrimaryKey, TimestampMixin):
+    """Multiple images associated with a single scan (e.g., front + back of package)."""
+
+    __tablename__ = "scan_images"
+
+    scan_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    image_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="front", index=True
+    )  # front | back
+    image_ref: Mapped[str] = mapped_column(String(500), nullable=False)
+    image_order: Mapped[int] = mapped_column(nullable=False, default=0)
+
+    scan: Mapped["Scan"] = relationship("Scan", back_populates="images")

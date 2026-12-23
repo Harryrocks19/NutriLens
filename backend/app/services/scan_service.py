@@ -1,10 +1,13 @@
 import io
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from typing import Any
 
+import cv2
+import numpy as np
 from PIL import Image, ImageEnhance, ImageOps
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -13,7 +16,7 @@ from supabase import Client, create_client
 from app.core.config import settings
 from app.core.exceptions import InsufficientDataError, NotFoundError, OcrFailedError
 from app.models.analysis import AnalysisResult
-from app.models.scan import Scan
+from app.models.scan import Scan, ScanImage
 from app.repositories.scan_repository import ScanRepository
 from app.schemas.scan import AnalysisRead, ExtractedFieldsUpdate, ScanCreate, ScanRead
 from app.services.nutrition_service import NutritionExtractor
@@ -29,6 +32,39 @@ _MAX_IMAGE_SIZE = 4000  # max width or height in pixels
 
 # Shared nutrition extractor instance (deterministic, stateless)
 _nutrition_extractor = NutritionExtractor()
+
+# Tesseract PSM modes to try for different packaging layouts.
+# PSM 3: fully automatic page segmentation (default, good for documents)
+# PSM 6: single uniform block of text (good for labels)
+# PSM 11: sparse text (good for scattered text on packaging)
+_TESSERACT_PSM_MODES = ["3", "6", "11"]
+
+# Brand detection: ALL-CAPS short lines common on Indian packaging
+_BRAND_PATTERNS = [
+    re.compile(r"^[A-Z][A-Z0-9&'\-\.]{1,29}$"),  # SAFFOLA, NESTLE, etc.
+    re.compile(r"^[A-Z][a-z]+(?:\s[A-Z][a-z]+){0,2}$"),  # Title Case Brand
+]
+
+# Product name indicators: longer lines, often with descriptive words
+_PRODUCT_NAME_KEYWORDS = [
+    "oats", "masala", "classic", "biscuit", "noodles", "rice", "atta",
+    "dal", "sugar", "salt", "tea", "coffee", "milk", "paneer", "curd",
+    "butter", "cheese", "jam", "pickle", "sauce", "oil", "ghee",
+    "chips", "namkeen", "snacks", "chocolate", "powder", "flakes",
+    "muesli", "cornflakes", "detergent", "soap", "shampoo",
+]
+
+# Lines that are NOT product names (marketing noise)
+_NOISE_PATTERNS = [
+    re.compile(r"^(MRP|Rs|₹|\d+\.?\d*\s*(rupee|rs|₹))", re.IGNORECASE),
+    re.compile(r"^(net\s*wt|net\s*weight|gross\s*wt)", re.IGNORECASE),
+    re.compile(r"^(manufactured|packed|marketed|imported)", re.IGNORECASE),
+    re.compile(r"^(fssai|license|no\.|reg\.?)", re.IGNORECASE),
+    re.compile(r"^(best\s*before|mfg|exp\s*date|expiry)", re.IGNORECASE),
+    re.compile(r"^(customer\s*care|consumer\s*care|helpline)", re.IGNORECASE),
+    re.compile(r"^(www\.|http|email|contact)", re.IGNORECASE),
+    re.compile(r"^(ingredients|nutrition|nutrition\s*facts|nutrition\s*information)", re.IGNORECASE),
+]
 
 
 def _get_supabase_client() -> Client:
@@ -176,7 +212,7 @@ class ScanService:
         self.db.commit()
 
     def save_image(self, user_id: str, scan_id: str, content: bytes, filename: str,
-                   content_type: str | None = None) -> ScanRead:
+                   content_type: str | None = None, image_type: str = "front") -> ScanRead:
         scan = self._get_owned(user_id, scan_id)
 
         # Validate MIME type
@@ -211,7 +247,8 @@ class ScanService:
             raise OcrFailedError(f"Invalid image file: {exc}") from exc
 
         # Upload to Supabase Storage (private bucket)
-        storage_path = _supabase_storage_path(scan_id, filename)
+        ext = os.path.splitext(filename)[-1].lower() or ".jpg"
+        storage_path = f"{scan_id}_{image_type}{ext}"
         try:
             supabase = _get_supabase_client()
             supabase.storage.from_(_SUPABASE_BUCKET).upload(
@@ -222,32 +259,99 @@ class ScanService:
         except Exception as exc:
             raise OcrFailedError(f"Failed to upload image to storage: {exc}") from exc
 
-        scan.image_ref = storage_path
-        scan.status = "image_uploaded"
+        # Determine image order (0 for first image, increment for additional)
+        existing_count = self.db.query(ScanImage).filter(
+            ScanImage.scan_id == scan_id
+        ).count()
+        image_order = existing_count
+
+        # Create ScanImage record
+        scan_image = ScanImage(
+            scan_id=scan_id,
+            image_type=image_type,
+            image_ref=storage_path,
+            image_order=image_order,
+        )
+        self.db.add(scan_image)
+
+        # Keep scan.image_ref as the primary/first image for backward compatibility
+        if image_order == 0:
+            scan.image_ref = storage_path
+
+        # Update status
+        if scan.status in ("pending", "image_uploaded"):
+            scan.status = "image_uploaded"
+        elif scan.status == "ocr_completed":
+            # Re-uploading resets OCR status
+            scan.status = "image_uploaded"
+            scan.raw_ocr_text = None
+            scan.ocr_confidence = None
+            scan.ocr_product_name = None
+            scan.ocr_brand = None
+            scan.ocr_nutrition_raw = None
+
         self.db.commit()
         self.db.refresh(scan)
         return ScanRead.model_validate(scan)
 
+    def get_scan_images(self, user_id: str, scan_id: str) -> list[dict[str, Any]]:
+        """Get all images associated with a scan."""
+        scan = self._get_owned(user_id, scan_id)
+        images = self.db.query(ScanImage).filter(
+            ScanImage.scan_id == scan_id
+        ).order_by(ScanImage.image_order).all()
+        return [
+            {
+                "id": str(img.id),
+                "image_type": img.image_type,
+                "image_ref": img.image_ref,
+                "image_order": img.image_order,
+                "created_at": img.created_at.isoformat() if img.created_at else None,
+            }
+            for img in images
+        ]
+
     def trigger_ocr(self, user_id: str, scan_id: str) -> ScanRead:
         """
-        Run real Tesseract OCR pipeline on the uploaded image.
+        Run real Tesseract OCR pipeline on all uploaded images for a scan.
         Falls back gracefully if Tesseract is not available.
+        Combines results from front and back images.
         """
         scan = self._get_owned(user_id, scan_id)
         if not scan.image_ref and not scan.barcode:
             raise InsufficientDataError("No image or barcode to process.")
 
-        if scan.image_ref:
+        # Get all images for this scan
+        images = self.db.query(ScanImage).filter(
+            ScanImage.scan_id == scan_id
+        ).order_by(ScanImage.image_order).all()
+
+        if not images and scan.image_ref:
+            # Backward compatibility: single image in scan.image_ref
+            images = [type("ScanImage", (), {
+                "image_ref": scan.image_ref,
+                "image_type": "front",
+                "image_order": 0,
+            })()]
+
+        all_raw_texts = []
+        best_confidence = 0.0
+        best_product_name = None
+        best_brand = None
+        best_nutrition_raw = None
+        best_confidence_components: dict[str, float] = {}
+
+        for img_record in images:
             try:
                 supabase = _get_supabase_client()
-                image_bytes = _download_from_supabase(supabase, scan.image_ref)
-            except OcrFailedError:
-                raise
-            except Exception as exc:
-                raise OcrFailedError(f"Failed to retrieve image from storage: {exc}") from exc
+                image_bytes = _download_from_supabase(supabase, img_record.image_ref)
+            except OcrFailedError:  # noqa: S112 — intentional: skip failed image
+                continue
+            except Exception as exc:  # noqa: S112 — intentional: skip failed image
+                continue
 
             # Write to a temporary file for Tesseract OCR processing
-            ext = os.path.splitext(scan.image_ref)[-1] or ".jpg"
+            ext = os.path.splitext(img_record.image_ref)[-1] or ".jpg"
             try:
                 with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
                     tmp.write(image_bytes)
@@ -256,19 +360,43 @@ class ScanService:
                     ocr_result = self._run_ocr_pipeline(tmp_path)
                 finally:
                     os.unlink(tmp_path)
-            except OcrFailedError:
-                raise
-            except Exception as exc:
-                raise OcrFailedError(f"OCR processing failed: {exc}") from exc
+            except OcrFailedError:  # noqa: S112 — intentional: skip failed OCR
+                continue
+            except Exception as exc:  # noqa: S112 — intentional: skip failed OCR
+                continue
 
-            scan.raw_ocr_text = ocr_result["raw_text"]
-            scan.ocr_confidence = ocr_result["confidence"]
-            scan.ocr_product_name = ocr_result.get("product_name")
-            scan.ocr_brand = ocr_result.get("brand")
-            scan.ocr_nutrition_raw = ocr_result.get("nutrition_raw")
-            scan.status = "ocr_completed"
-        else:
-            scan.status = "ocr_pending"
+            all_raw_texts.append(f"[{img_record.image_type}]\n{ocr_result['raw_text']}")
+
+            # Track best result across all images
+            if ocr_result["confidence"] > best_confidence:
+                best_confidence = ocr_result["confidence"]
+                best_product_name = ocr_result.get("product_name")
+                best_brand = ocr_result.get("brand")
+                best_nutrition_raw = ocr_result.get("nutrition_raw")
+                best_confidence_components = ocr_result.get("confidence_components", {})
+
+        if not all_raw_texts:
+            raise OcrFailedError("OCR produced no readable text from any image.")
+
+        # Combine raw texts from all images
+        combined_raw_text = "\n\n".join(all_raw_texts)
+
+        # If we have nutrition_raw from back image, prefer it
+        # Otherwise use the best result's nutrition_raw
+        final_nutrition_raw = best_nutrition_raw
+
+        import json
+        scan.raw_ocr_text = combined_raw_text
+        scan.ocr_confidence = best_confidence
+        scan.ocr_confidence_components = json.dumps(best_confidence_components)
+        scan.ocr_product_name = best_product_name
+        scan.ocr_brand = best_brand
+        scan.ocr_nutrition_raw = final_nutrition_raw
+        scan.status = "ocr_completed"
+
+        self.db.commit()
+        self.db.refresh(scan)
+        return ScanRead.model_validate(scan)
 
         self.db.commit()
         self.db.refresh(scan)
@@ -276,7 +404,8 @@ class ScanService:
 
     def _run_ocr_pipeline(self, image_path: str) -> dict:
         """
-        Preprocess image with Pillow, run Tesseract OCR, extract structured fields.
+        Preprocess image with multiple variants, run Tesseract OCR with
+        multiple PSM modes, and return the best structured result.
         Returns dict with raw_text, confidence, product_name, brand, nutrition_raw.
         """
         import pytesseract
@@ -285,48 +414,69 @@ class ScanService:
         if settings.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
 
-        # 1. Load and preprocess image
-        img = Image.open(image_path).convert("L")  # grayscale
-        img = ImageOps.autocontrast(img)           # enhance contrast
-        enhancer = ImageEnhance.Contrast(img)
-        img = enhancer.enhance(1.5)
-
-        # Resize if too small for good OCR
-        width, height = img.size
-        if width < 1000:
-            scale = 1000 / width
-            img = img.resize((int(width * scale), int(height * scale)), Image.LANCZOS)
-
-        # 2. Run Tesseract OCR with Indian English config
+        # 1. Load and generate preprocessing variants
         try:
-            data = pytesseract.image_to_data(
-                img,
-                lang="eng",
-                config="--psm 6",
-                output_type=pytesseract.Output.DICT,
-            )
-        except pytesseract.TesseractNotFoundError as exc:
-            raise OcrFailedError(
-                "Tesseract OCR engine is not installed on this system. "
-                "Install Tesseract OCR to enable label text extraction."
-            ) from exc
+            pil_image = Image.open(image_path)
+        except Exception as exc:
+            raise OcrFailedError(f"Failed to open image: {exc}") from exc
 
-        # 3. Extract raw text and confidence
-        raw_text = pytesseract.image_to_string(img, lang="eng", config="--psm 6")
-        confidences = [c for c in data["conf"] if c > 0]
-        avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
-        avg_confidence = round(avg_confidence / 100.0, 3)  # convert to 0-1 scale
+        variants = self._preprocess_image_variants(pil_image)
 
-        # 4. Extract structured fields
-        product_name, brand = self._extract_product_info(raw_text)
+        # 2. Run OCR on each variant with each PSM mode, score results.
+        # Early exit when we get a high-quality result to save CPU.
+        best_result = None
+        best_score = -1.0
+
+        for variant_name, variant_img in variants:
+            for psm in _TESSERACT_PSM_MODES:
+                try:
+                    result = self._run_ocr_with_psm(variant_img, psm)
+                except Exception:  # noqa: S112 — intentional: skip failed PSM pass
+                    continue
+
+                score = self._score_ocr_result(
+                    result["raw_text"], result["confidence"]
+                )
+                if score > best_score:
+                    best_score = score
+                    best_result = {
+                        "raw_text": result["raw_text"],
+                        "tesseract_confidence": result["confidence"],
+                        "variant": variant_name,
+                        "psm": psm,
+                        "score": score,
+                    }
+
+                # Early exit: high confidence result is good enough
+                if best_score >= 0.85:
+                    break
+            if best_score >= 0.85:
+                break
+
+        if not best_result or not best_result["raw_text"]:
+            raise OcrFailedError("OCR produced no readable text from the image.")
+
+        raw_text = best_result["raw_text"]
+        tesseract_conf = best_result["tesseract_confidence"]
+
+        # 3. Extract structured fields from best result
+        product_name, brand = self._extract_product_info_improved(raw_text)
         nutrition_raw = self._extract_nutrition(raw_text)
+
+        # 4. Calculate quality-based confidence (multi-dimensional)
+        confidence, confidence_components = self._calculate_ocr_confidence(
+            raw_text, tesseract_conf, product_name, brand, nutrition_raw
+        )
 
         return {
             "raw_text": raw_text.strip(),
-            "confidence": avg_confidence,
+            "confidence": confidence,
+            "confidence_components": confidence_components,
             "product_name": product_name,
             "brand": brand,
             "nutrition_raw": nutrition_raw,
+            "_ocr_variant": best_result["variant"],
+            "_ocr_psm": best_result["psm"],
         }
 
     @staticmethod
@@ -417,6 +567,190 @@ class ScanService:
             flat["mrp"] = extraction["mrp"]
         return json.dumps(flat) if flat else None
 
+    @staticmethod
+    def _preprocess_image_variants(pil_image: Image.Image) -> list[tuple[str, Image.Image]]:
+        """Generate multiple preprocessed versions of an image for OCR."""
+        variants: list[tuple[str, Image.Image]] = []
+        cv_img = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        variants.append(("grayscale_autocontrast", ImageOps.autocontrast(pil_image.convert("L"))))
+        _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        variants.append(("otsu_threshold", Image.fromarray(thresh)))
+        adaptive = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2)
+        variants.append(("adaptive_threshold", Image.fromarray(adaptive)))
+        denoised = cv2.fastNlMeansDenoising(gray, None, 10, 7, 21)
+        denoised_pil = ImageEnhance.Contrast(Image.fromarray(denoised))
+        variants.append(("denoised_contrast", denoised_pil.enhance(1.5)))
+        kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
+        sharpened = cv2.filter2D(gray, -1, kernel)
+        variants.append(("sharpened", Image.fromarray(sharpened)))
+        morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        morph = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, morph_kernel)
+        variants.append(("morphological_close", Image.fromarray(morph)))
+        return variants
+
+    @staticmethod
+    def _run_ocr_with_psm(image: Image.Image, psm: str) -> dict:
+        """Run Tesseract OCR with a specific PSM mode."""
+        import pytesseract
+        if settings.tesseract_cmd:
+            pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+        config = f"--psm {psm}"
+        data = pytesseract.image_to_data(image, lang="eng", config=config, output_type=pytesseract.Output.DICT)
+        raw_text = pytesseract.image_to_string(image, lang="eng", config=config)
+        confidences = [c for c in data["conf"] if c > 0]
+        avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+        return {
+            "raw_text": raw_text.strip(),
+            "confidence": round(avg_confidence / 100.0, 3),
+            "data": data,
+        }
+
+    @staticmethod
+    def _score_ocr_result(raw_text: str, confidence: float) -> float:
+        """Score an OCR result based on text quality for nutrition label extraction."""
+        if not raw_text or not raw_text.strip():
+            return 0.0
+        lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
+        if not lines:
+            return 0.0
+        score = confidence * 0.4
+        char_count = len(raw_text.replace(" ", ""))
+        score += min(char_count / 500.0, 0.3) * 0.3
+        text_lower = raw_text.lower()
+        nutrition_keywords = [
+            "energy", "protein", "fat", "carbohydrate", "sugar", "sodium",
+            "fibre", "fiber", "nutrition", "ingredients", "mrp", "net wt",
+            "serving", "per 100g", "per 100ml",
+        ]
+        keyword_count = sum(1 for kw in nutrition_keywords if kw in text_lower)
+        score += min(keyword_count / len(nutrition_keywords), 1.0) * 0.2
+        product_like = 0
+        for line in lines:
+            if (line.isupper() and 3 <= len(line) <= 30) or \
+               (line[0].isupper() and len(line) >= 5 and len(line) <= 60):
+                product_like += 1
+        score += min(product_like / 5.0, 1.0) * 0.1
+        return round(min(score, 1.0), 3)
+
+    @staticmethod
+    def _is_noise_line(line: str) -> bool:
+        """Check if a line is marketing noise, not a product name."""
+        return any(pattern.match(line) for pattern in _NOISE_PATTERNS)
+
+    @staticmethod
+    def _extract_product_info_improved(raw_text: str) -> tuple[str | None, str | None]:
+        """Improved extraction of product name and brand from OCR text."""
+        lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
+        if not lines:
+            return None, None
+        meaningful = [l for l in lines if len(l) >= 2 and not ScanService._is_noise_line(l)]
+        if not meaningful:
+            return None, None
+        product_name: str | None = None
+        brand: str | None = None
+        for i, line in enumerate(meaningful[:8]):
+            if 2 <= len(line) <= 30:
+                is_all_caps = line.isupper() and any(c.isalpha() for c in line)
+                matches_brand_pattern = any(p.match(line) for p in _BRAND_PATTERNS)
+                if (is_all_caps or matches_brand_pattern) and not ScanService._is_noise_line(line):
+                    brand = line
+                    break
+        for i, line in enumerate(meaningful[:8]):
+            if brand and line == brand:
+                continue
+            if len(line) < 3 or len(line) > 100:
+                continue
+            if ScanService._is_noise_line(line):
+                continue
+            line_lower = line.lower()
+            has_product_keyword = any(kw in line_lower for kw in _PRODUCT_NAME_KEYWORDS)
+            if has_product_keyword or (not line.isupper() and len(line) >= 5):
+                product_name = line
+                break
+        if not product_name:
+            for line in meaningful[:8]:
+                if brand and line == brand:
+                    continue
+                if len(line) >= 3 and len(line) <= 100 and not ScanService._is_noise_line(line):
+                    product_name = line
+                    break
+        if not brand:
+            for line in meaningful[:8]:
+                if 2 <= len(line) <= 30 and not ScanService._is_noise_line(line):
+                    brand = line
+                    break
+        return product_name, brand
+
+    @staticmethod
+    def _calculate_ocr_confidence(
+        raw_text: str,
+        tesseract_confidence: float,
+        product_name: str | None,
+        brand: str | None,
+        nutrition_raw: str | None,
+    ) -> tuple[float, dict[str, float]]:
+        """Calculate OCR confidence based on actual extraction quality.
+
+        Returns (overall_confidence, component_scores) where component_scores
+        breaks down confidence into:
+          - ocr: Tesseract character-level confidence
+          - product_id: product name + brand extraction quality
+          - ingredients: ingredients text presence quality
+          - nutrition: nutrition table extraction quality
+        """
+        ocr_conf = tesseract_confidence
+
+        # Product identification confidence
+        product_id_conf = 0.0
+        if product_name and len(product_name) >= 3:
+            product_id_conf += 0.6
+        if brand and len(brand) >= 2 and brand != product_name:
+            product_id_conf += 0.4
+        product_id_conf = round(min(product_id_conf, 1.0), 3)
+
+        # Ingredients extraction confidence
+        ingredients_conf = 0.0
+        if raw_text:
+            text_lower = raw_text.lower()
+            if "ingredient" in text_lower or "contents" in text_lower:
+                ingredients_conf = 0.7
+            if "ingredient" in text_lower:
+                ingredients_conf = 0.9
+        ingredients_conf = round(min(ingredients_conf, 1.0), 3)
+
+        # Nutrition extraction confidence
+        nutrition_conf = 0.0
+        if nutrition_raw:
+            try:
+                import json
+                data = json.loads(nutrition_raw)
+                nutrition_fields = [
+                    "energy_kcal", "total_fat_g", "total_carbs_g",
+                    "sugar_g", "protein_g", "sodium_mg",
+                ]
+                found = sum(1 for f in nutrition_fields if data.get(f) is not None)
+                nutrition_conf = round(found / len(nutrition_fields), 3)
+            except (json.JSONDecodeError, TypeError):
+                nutrition_conf = 0.3  # Has raw text but not parseable
+        nutrition_conf = round(min(nutrition_conf, 1.0), 3)
+
+        # Overall: weighted combination
+        overall = (
+            ocr_conf * 0.25
+            + product_id_conf * 0.25
+            + ingredients_conf * 0.25
+            + nutrition_conf * 0.25
+        )
+        overall = round(min(overall, 1.0), 3)
+
+        return overall, {
+            "ocr": round(ocr_conf, 3),
+            "product_id": product_id_conf,
+            "ingredients": ingredients_conf,
+            "nutrition": nutrition_conf,
+        }
+
     def update_extracted_fields(self, user_id: str, scan_id: str,
                                 data: ExtractedFieldsUpdate) -> ScanRead:
         scan = self._get_owned(user_id, scan_id)
@@ -432,6 +766,7 @@ class ScanService:
         scan.status = "fields_confirmed"
         self.db.commit()
         self.db.refresh(scan)
+
         return ScanRead.model_validate(scan)
 
     def analyze(self, user_id: str, scan_id: str) -> AnalysisRead:

@@ -15,10 +15,22 @@ logger = logging.getLogger(__name__)
 
 _SUGAR_HIGH = 22.5
 _SUGAR_MEDIUM = 5.0
+# NOTE: _ADDED_SUGAR_HIGH is a heuristic threshold, NOT a WHO product-level standard.
+# WHO recommends <10% of total daily energy from free sugars (a daily intake guideline),
+# which does not directly translate to a per-100g product threshold. This value (10g/100g)
+# is an internal heuristic for flagging products with high added sugar relative to total sugar.
+_ADDED_SUGAR_HIGH = 10.0
 _SODIUM_HIGH = 400
 _SODIUM_MEDIUM = 120
 _SAT_FAT_HIGH = 5.0
 _SAT_FAT_MEDIUM = 1.5
+# NOTE: _TRANS_FAT_HIGH is a heuristic threshold, NOT a WHO product-level standard.
+# WHO recommends <1% of total daily energy from trans fats (a daily intake guideline),
+# which does not directly translate to a per-100g product threshold. This value (1g/100g)
+# is an internal heuristic for flagging products with notable trans fat content.
+_TRANS_FAT_HIGH = 1.0
+# NOTE: Fibre and protein thresholds (_FIBRE_HIGH, _FIBRE_MEDIUM, _PROTEIN_HIGH,
+# _PROTEIN_MEDIUM) are internal heuristics without a specific external standard source.
 _FIBRE_HIGH = 6.0
 _FIBRE_MEDIUM = 3.0
 _PROTEIN_HIGH = 10.0
@@ -27,6 +39,30 @@ _PROTEIN_MEDIUM = 5.0
 _ADDITIVE_HIGH_COUNT = 5
 _ADDITIVE_MEDIUM_COUNT = 2
 _FLAGGED_ADDITIVE_PENALTY = 15
+
+# ── Scoring basis documentation ─────────────────────────────────
+# All nutrition thresholds are per 100g (or per 100ml for beverages),
+# consistent with Front-of-Pack labelling standards (e.g., FSSAI, UK traffic light).
+# These thresholds are reference points, not medical advice.
+#
+# SOURCES:
+# - Sugar, saturated fat, sodium HIGH/MEDIUM: UK NHS traffic light labelling
+#   (per 100g: sugar high >22.5g, medium >5g; saturates high >5g, medium >1.5g;
+#    sodium high >600mg/1.5g salt equivalent, medium >120mg/0.3g salt equivalent)
+#   NOTE: _SODIUM_HIGH=400mg is an internal heuristic below the UK 600mg threshold.
+#
+# - Added sugar and trans fat thresholds are INTERNAL HEURISTICS, not WHO product
+#   standards. WHO's <10% energy from free sugars and <1% energy from trans fats
+#   are daily intake recommendations, not per-100g product limits.
+#
+# - Fibre and protein thresholds are INTERNAL HEURISTICS without external standard
+#   sources; they award small positive points rather than penalize.
+#
+# Limitation: thresholds are not tailored to individual users; suitability scoring
+# (via PersonalizationService) handles user-specific dietary preferences and goals.
+# Missing nutrition data returns a low score (30/100) with "insufficient data"
+# reason rather than a neutral score, to avoid making unhealthy products appear
+# acceptable merely because nutrition information is missing.
 
 
 class ScoringEngine:
@@ -39,6 +75,36 @@ class ScoringEngine:
         scan = self.db.get(Scan, scan_id)
         if not scan or scan.user_id != user_id:
             raise NotFoundError("Scan not found.")
+
+        # Idempotent: return existing analysis if one already exists
+        existing = (
+            self.db.query(AnalysisResult)
+            .filter(AnalysisResult.scan_id == scan_id)
+            .order_by(AnalysisResult.created_at.desc())
+            .first()
+        )
+        if existing:
+            reasons = [
+                {
+                    "reason_code": r.reason_code,
+                    "weight": r.weight,
+                    "message": r.explanation,
+                }
+                for r in existing.reasons
+            ]
+            return {
+                "scan_id": scan_id,
+                "methodology_version_id": str(existing.methodology_version_id) if existing.methodology_version_id else None,
+                "methodology_version": None,
+                "ingredient_score": existing.ingredient_score,
+                "nutrition_score": existing.nutrition_score,
+                "suitability_score": existing.suitability_score,
+                "overall_score": existing.overall_score,
+                "action_label": existing.action_label,
+                "confidence": existing.confidence,
+                "reasons": reasons,
+                "analysis_result_id": str(existing.id),
+            }
 
         methodology = (
             self.db.query(MethodologyVersion)
@@ -200,10 +266,10 @@ class ScoringEngine:
         score = 100.0
 
         if not scan.product_id:
-            return 50.0, [{
-                "reason_code": "NO_NUTRITION_DATA",
-                "weight": 50,
-                "message": "No nutrition data available.",
+            return 30.0, [{
+                "reason_code": "NO_PRODUCT_LINKED",
+                "weight": 70,
+                "message": "No product linked — nutritional quality cannot be assessed due to insufficient data.",
             }]
 
         from app.models.nutrition import NutritionFacts
@@ -212,11 +278,35 @@ class ScoringEngine:
         ).first()
 
         if not nutrition:
-            return 50.0, [{
-                "reason_code": "NO_NUTRITION_FACTS",
-                "weight": 50,
-                "message": "Nutrition facts not available for this product.",
+            return 30.0, [{
+                "reason_code": "INSUFFICIENT_NUTRITION_DATA",
+                "weight": 70,
+                "message": "No nutrition facts available — nutritional quality cannot be assessed due to insufficient data.",
             }]
+
+        if nutrition.added_sugar_g is not None:
+            if nutrition.added_sugar_g > _ADDED_SUGAR_HIGH:
+                score -= 10
+                reasons.append({
+                    "reason_code": "HIGH_ADDED_SUGAR",
+                    "weight": 10,
+                    "message": f"High added sugar ({nutrition.added_sugar_g}g per 100g).",
+                })
+            elif nutrition.added_sugar_g > 2.5:
+                score -= 5
+                reasons.append({
+                    "reason_code": "MEDIUM_ADDED_SUGAR",
+                    "weight": 5,
+                    "message": f"Moderate added sugar ({nutrition.added_sugar_g}g per 100g).",
+                })
+
+        if nutrition.trans_fat_g is not None and nutrition.trans_fat_g > _TRANS_FAT_HIGH:
+            score -= 15
+            reasons.append({
+                "reason_code": "HIGH_TRANS_FAT",
+                "weight": 15,
+                "message": f"High trans fat ({nutrition.trans_fat_g}g per 100g).",
+            })
 
         if nutrition.sugar_g is not None:
             if nutrition.sugar_g > _SUGAR_HIGH:

@@ -29,6 +29,7 @@ class ScanRead(BaseModel):
     barcode: str | None
     status: str
     ocr_confidence: float | None
+    ocr_confidence_components: str | None = None  # JSON
     product_id: str | None
     ocr_product_name: str | None = None
     ocr_brand: str | None = None
