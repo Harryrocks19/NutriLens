@@ -7,11 +7,38 @@ database, Supabase storage, or network access.
 """
 import os
 import tempfile
+import threading
+import time
 from io import BytesIO
 from unittest.mock import patch
 
 from app.services.nutrition_service import NutritionExtractor
-from app.services.scan_service import ScanService
+from app.services.scan_service import (
+    OcrFailedError,
+    RateLimitedError,
+    ScanService,
+    _ocr_slot_semaphore,
+)
+
+# ── Helpers ──────────────────────────────────────────────────────────────
+
+def _reset_semaphore() -> None:
+    """Reset the OCR slot semaphore to exactly 2 available permits.
+
+    Ensures test isolation regardless of slot state left by prior tests.
+    Drains any permits held or leaked by background tasks from previous tests.
+    """
+    # Drain all currently available permits.
+    while _ocr_slot_semaphore.acquire(blocking=False):
+        pass
+    # Give leaked background threads from prior tests a moment to release
+    # permits, then drain those too.
+    time.sleep(0.3)
+    while _ocr_slot_semaphore.acquire(blocking=False):
+        pass
+    # Restore to exactly 2.
+    _ocr_slot_semaphore.release()
+    _ocr_slot_semaphore.release()
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -246,3 +273,187 @@ def test_extractor_indian_ingredient_terms_and_allergens():
     assert "wheat" in allergens
     assert "milk" in allergens
     assert "tree_nuts" in allergens
+
+
+# ── Bounded task admission ─────────────────────────────────────────────
+
+def test_two_simultaneous_ocr_tasks_occupy_both_slots():
+    """Two concurrent OCR tasks both acquire slots; a third is rejected."""
+    _reset_semaphore()
+    block_event = threading.Event()
+
+    def blocking_ocr(*args, **kwargs):
+        block_event.wait(timeout=10)
+        return _fake_tesseract_data("processed text", conf=90.0)
+
+    with patch("pytesseract.image_to_data", side_effect=blocking_ocr):
+        svc = ScanService.__new__(ScanService)
+        path1 = _write_temp_png()
+        path2 = _write_temp_png()
+        path3 = _write_temp_png()
+
+        outcomes: dict[str, str] = {}
+
+        def run_task(name: str, path: str) -> None:
+            try:
+                svc._run_ocr_with_deadline(path)
+                outcomes[name] = "ok"
+            except Exception as exc:  # noqa: S112 — capture for assertion
+                outcomes[name] = f"error: {exc}"
+
+        t1 = threading.Thread(target=run_task, args=("task1", path1))
+        t2 = threading.Thread(target=run_task, args=("task2", path2))
+        t1.start()
+        t2.start()
+
+        # Wait until both worker slots are taken (semaphore value == 0).
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if _ocr_slot_semaphore._value == 0:
+                break
+            time.sleep(0.05)
+
+        # Both slots should be occupied.
+        assert _ocr_slot_semaphore._value == 0, _ocr_slot_semaphore._value
+
+        # Third task must be rejected immediately with a retryable error.
+        try:
+            svc._run_ocr_with_deadline(path3)
+            raise AssertionError("Expected RateLimitedError for third task")
+        except RateLimitedError as exc:
+            assert "busy" in str(exc).lower(), str(exc)
+            outcomes["task3"] = "rejected"
+
+        # Release the blocked tasks and wait for completion.
+        block_event.set()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        assert outcomes.get("task1") == "ok", outcomes
+        assert outcomes.get("task2") == "ok", outcomes
+        assert outcomes.get("task3") == "rejected", outcomes
+
+        # Slots should be released after both tasks finish.
+        assert _ocr_slot_semaphore._value == 2, _ocr_slot_semaphore._value
+
+
+def test_third_ocr_task_rejected_when_slots_full():
+    """While both slots are held, additional OCR requests are rejected."""
+    _reset_semaphore()
+    try:
+        # Simulate two workers already busy by holding both permits.
+        assert _ocr_slot_semaphore.acquire(blocking=False) is True
+        assert _ocr_slot_semaphore.acquire(blocking=False) is True
+        assert _ocr_slot_semaphore._value == 0
+
+        svc = ScanService.__new__(ScanService)
+        path = _write_temp_png()
+
+        try:
+            svc._run_ocr_with_deadline(path)
+            raise AssertionError("Expected RateLimitedError when slots are full")
+        except RateLimitedError as exc:
+            assert "busy" in str(exc).lower(), str(exc)
+            assert exc.status_code == 429
+    finally:
+        # Release the manually held permits.
+        _ocr_slot_semaphore.release()
+        _ocr_slot_semaphore.release()
+        _reset_semaphore()
+
+
+def test_timed_out_task_keeps_slot_until_completion():
+    """A timed-out task keeps its slot until the Tesseract task actually ends."""
+    _reset_semaphore()
+    block_event = threading.Event()
+
+    try:
+        # Short deadline so the request times out while tesseract is blocked.
+        import app.services.scan_service as scan_service_module
+
+        original_deadline = scan_service_module._OCR_DEADLINE_SECONDS
+        scan_service_module._OCR_DEADLINE_SECONDS = 0.5
+        try:
+            with patch(
+                "pytesseract.image_to_data",
+                side_effect=lambda *a, **k: (
+                    block_event.wait(timeout=10),
+                    _fake_tesseract_data("blocked text", conf=90.0),
+                )[1],
+            ):
+                svc = ScanService.__new__(ScanService)
+                path = _write_temp_png()
+
+                # Record slots before the call.
+                before = _ocr_slot_semaphore._value  # 2
+
+                # Request times out but the background task keeps running.
+                try:
+                    svc._run_ocr_with_deadline(path)
+                    raise AssertionError("Expected OcrFailedError on timeout")
+                except OcrFailedError:
+                    pass
+
+                # After timeout: exactly 1 slot is held by the unfinished
+                # background task (the other slot is still free).
+                assert _ocr_slot_semaphore._value == before - 1, (
+                    _ocr_slot_semaphore._value
+                )
+
+                # Release the background task; its slot is released on finish.
+                block_event.set()
+                time.sleep(1.0)  # allow done-callback to run
+
+                # Slot released once the underlying future finished.
+                assert _ocr_slot_semaphore._value == before, (
+                    _ocr_slot_semaphore._value
+                )
+
+                # Future OCR requests succeed again.
+                path3 = _write_temp_png()
+                result = svc._run_ocr_with_deadline(path3)
+                assert result["raw_text"]
+        finally:
+            scan_service_module._OCR_DEADLINE_SECONDS = original_deadline
+    finally:
+        block_event.set()
+        _reset_semaphore()
+
+
+def test_ocr_failure_releases_slot_and_does_not_block_future():
+    """A failed OCR task releases its slot; subsequent requests succeed."""
+    _reset_semaphore()
+    try:
+        before = _ocr_slot_semaphore._value  # 2
+
+        with patch(
+            "pytesseract.image_to_data",
+            side_effect=Exception("tesseract crashed"),
+        ):
+            svc = ScanService.__new__(ScanService)
+            path = _write_temp_png()
+
+            try:
+                svc._run_ocr_with_deadline(path)
+                raise AssertionError("Expected OcrFailedError on tesseract failure")
+            except OcrFailedError:
+                pass
+
+            # Slot released on failure — back to the starting value.
+            assert _ocr_slot_semaphore._value == before, (
+                _ocr_slot_semaphore._value
+            )
+
+        # A subsequent request succeeds.
+        with patch(
+            "pytesseract.image_to_data",
+            return_value=_fake_tesseract_data("recovered text", conf=90.0),
+        ):
+            path2 = _write_temp_png()
+            result = svc._run_ocr_with_deadline(path2)
+            assert result["raw_text"] == "recovered text"
+            assert _ocr_slot_semaphore._value == before, (
+                _ocr_slot_semaphore._value
+            )
+    finally:
+        _reset_semaphore()

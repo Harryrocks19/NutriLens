@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 from supabase import Client, create_client
 
 from app.core.config import settings
-from app.core.exceptions import InsufficientDataError, NotFoundError, OcrFailedError
+from app.core.exceptions import (
+    InsufficientDataError,
+    NotFoundError,
+    OcrFailedError,
+    RateLimitedError,
+)
 from app.models.analysis import AnalysisResult
 from app.models.scan import Scan, ScanImage
 from app.repositories.scan_repository import ScanRepository
@@ -50,6 +55,11 @@ _MAX_TESSERACT_CALLS = 4            # hard cap on Tesseract invocations per imag
 
 # Bounded executor for CPU-bound OCR work (avoids thread explosion on Render).
 _ocr_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nutrilens-ocr")
+
+# Bounded task admission: at most 2 OCR tasks can be admitted for processing
+# at any time. Additional requests are rejected immediately instead of
+# queueing indefinitely in the executor's unbounded internal queue.
+_ocr_slot_semaphore = threading.Semaphore(2)
 
 # Per-scan OCR locks to prevent duplicate/parallel OCR execution for the same
 # scan. In-memory is a practical per-process safeguard; combined with the
@@ -341,19 +351,38 @@ class ScanService:
     def _run_ocr_with_deadline(self, tmp_path: str) -> dict:
         """Run the CPU-bound OCR pipeline inside the executor with a hard deadline.
 
-        The deadline prevents a single slow scan from occupying a worker
-        thread indefinitely on Render. If the deadline is exceeded we stop
-        waiting (the image is preserved on disk/in storage) and report a
-        timeout so the caller can offer a retry.
+        Bounded admission: if both OCR worker slots are occupied, reject
+        immediately with a retryable error instead of queueing indefinitely.
+        A timed-out request does NOT release its slot; the slot is released
+        only when the underlying OCR future actually finishes or fails.
         """
-        future = _ocr_executor.submit(self._run_ocr_pipeline, tmp_path)
+        # Try to acquire a worker slot without blocking.
+        if not _ocr_slot_semaphore.acquire(blocking=False):
+            raise RateLimitedError(
+                "OCR server is busy. Please try again shortly."
+            )
+
+        try:
+            future = _ocr_executor.submit(self._run_ocr_pipeline, tmp_path)
+        except Exception:
+            # Submit failed — release the slot we just acquired.
+            _ocr_slot_semaphore.release()
+            raise
+
+        def _release_slot(fut: Any) -> None:
+            try:
+                _ocr_slot_semaphore.release()
+            except ValueError:
+                # Defensive: release without matching acquire should not crash.
+                pass
+
+        future.add_done_callback(_release_slot)
+
         try:
             return future.result(timeout=_OCR_DEADLINE_SECONDS)
         except FutureTimeoutError:
-            # NOTE: future.cancel() cannot kill an already-running thread, but
-            # we deliberately stop waiting here so the HTTP request returns
-            # promptly. The image bytes remain in Supabase Storage and the
-            # scan record is untouched, so nothing is lost.
+            # Do NOT release the slot here — the Tesseract task is still
+            # running. The done-callback releases it when the task finishes.
             raise OcrFailedError(
                 f"OCR processing deadline exceeded ({_OCR_DEADLINE_SECONDS}s). "
                 "Please retry or upload a smaller/clearer photo."
