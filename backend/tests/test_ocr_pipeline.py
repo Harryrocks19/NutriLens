@@ -5,6 +5,7 @@ These tests exercise the pure OCR logic (preprocessing, Tesseract invocation
 counting, downscaling, field extraction, confidence) without requiring a live
 database, Supabase storage, or network access.
 """
+import io
 import os
 import tempfile
 import threading
@@ -12,12 +13,24 @@ import time
 from io import BytesIO
 from unittest.mock import patch
 
+import pytest
+from PIL import Image
+
+from app.models.scan import Scan, ScanImage
+from app.models.user import User
+from app.repositories.scan_repository import ScanRepository  # noqa: F401
+from app.services.auth_service import AuthService
 from app.services.nutrition_service import NutritionExtractor
 from app.services.scan_service import (
+    OcrEngineUnavailableError,
     OcrFailedError,
+    OcrImageDownloadError,
+    OcrNoReadableTextError,
     RateLimitedError,
     ScanService,
+    _check_tesseract_available,
     _ocr_slot_semaphore,
+    _validate_image_bytes,
 )
 
 # ── Helpers ──────────────────────────────────────────────────────────────
@@ -43,7 +56,6 @@ def _reset_semaphore() -> None:
 # ── Helpers ──────────────────────────────────────────────────────────────
 
 def _make_image_bytes(width: int, height: int) -> BytesIO:
-    from PIL import Image
     img = Image.new("RGB", (width, height), color="white")
     buf = BytesIO()
     img.save(buf, format="PNG")
@@ -63,8 +75,6 @@ def _fake_tesseract_data(text: str, conf: float = 90.0) -> dict:
 # ── Downscaling (memory guard) ─────────────────────────────────────────
 
 def test_downscale_for_ocr_bounds_large_image():
-    from PIL import Image
-
     from app.services.scan_service import _OCR_MAX_IMAGE_DIMENSION
     svc = ScanService.__new__(ScanService)
     big = Image.new("RGB", (4000, 3000))
@@ -75,7 +85,6 @@ def test_downscale_for_ocr_bounds_large_image():
 
 
 def test_downscale_for_ocr_leaves_small_image_untouched():
-    from PIL import Image
     svc = ScanService.__new__(ScanService)
     small = Image.new("RGB", (800, 600))
     out = svc._downscale_for_ocr(small)
@@ -85,7 +94,6 @@ def test_downscale_for_ocr_leaves_small_image_untouched():
 # ── Tesseract invocation counting (performance) ────────────────────────
 
 def _write_temp_png() -> str:
-    from PIL import Image
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     Image.new("RGB", (400, 200), color="white").save(path, format="PNG")
@@ -435,8 +443,8 @@ def test_ocr_failure_releases_slot_and_does_not_block_future():
 
             try:
                 svc._run_ocr_with_deadline(path)
-                raise AssertionError("Expected OcrFailedError on tesseract failure")
-            except OcrFailedError:
+                raise AssertionError("Expected OcrNoReadableTextError on tesseract failure")
+            except OcrNoReadableTextError:
                 pass
 
             # Slot released on failure — back to the starting value.
@@ -457,3 +465,195 @@ def test_ocr_failure_releases_slot_and_does_not_block_future():
             )
     finally:
         _reset_semaphore()
+
+
+# ── Root-cause regression tests ──────────────────────────────────────────
+
+def test_validate_image_bytes_rejects_empty():
+    """Empty image bytes are rejected with a clear error."""
+    result = _validate_image_bytes(b"", "empty.jpg")
+    assert result["valid"] is False
+    assert "empty" in result["error"].lower()
+
+
+def test_validate_image_bytes_rejects_invalid():
+    """Corrupted image bytes are rejected with a clear error."""
+    result = _validate_image_bytes(b"not an image at all", "bad.jpg")
+    assert result["valid"] is False
+    assert result["format"] is None
+    assert result["dimensions"] is None
+
+
+def test_validate_image_bytes_accepts_valid_png():
+    """Valid PNG bytes are accepted with format and dimensions."""
+    img = Image.new("RGB", (800, 600), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    result = _validate_image_bytes(buf.read(), "label.png")
+    assert result["valid"] is True
+    assert result["format"] == "PNG"
+    assert result["dimensions"] == "800x600"
+    assert result["error"] is None
+
+
+def test_validate_image_bytes_accepts_valid_jpeg():
+    """Valid JPEG bytes are accepted with format and dimensions."""
+    img = Image.new("RGB", (1200, 900), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    buf.seek(0)
+    result = _validate_image_bytes(buf.read(), "label.jpg")
+    assert result["valid"] is True
+    assert result["format"] == "JPEG"
+    assert result["dimensions"] == "1200x900"
+
+
+def test_check_tesseract_available_structure():
+    """_check_tesseract_available returns a well-formed dict."""
+    result = _check_tesseract_available()
+    assert "available" in result
+    assert "path" in result
+    assert "version" in result
+    assert "error" in result
+    assert isinstance(result["available"], bool)
+
+
+@patch("app.services.scan_service.shutil.which", return_value=None)
+def test_check_tesseract_available_not_installed(mock_which):
+    """When tesseract is not in PATH, _check_tesseract_available reports unavailable."""
+    result = _check_tesseract_available()
+    assert result["available"] is False
+    assert result["path"] is None
+    assert result["error"] is not None
+
+
+# ── Database-backed fixtures for trigger_ocr tests ──────────────────────
+
+
+@pytest.fixture()
+def db_session():
+    """Provide a SQLAlchemy session for direct service testing."""
+    from tests.conftest import TestingSession
+    session = TestingSession()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def test_user(db_session, request):
+    """Create a test user in the database with a unique email."""
+    auth = AuthService(db_session)
+    email = f"ocrtest_{request.node.name}@nutrilens.dev"
+    auth.register(email, "testpass123")  # noqa: S106 — test-only password
+    user = db_session.query(User).filter_by(email=email).first()
+    return user
+
+
+@patch("app.services.scan_service._check_tesseract_available")
+def test_trigger_ocr_raises_engine_unavailable_when_tesseract_missing(
+    mock_tesseract_check, db_session, test_user
+):
+    """trigger_ocr raises OcrEngineUnavailableError when Tesseract is missing."""
+    mock_tesseract_check.return_value = {
+        "available": False,
+        "path": None,
+        "version": None,
+        "error": "tesseract binary not found in PATH",
+    }
+
+    svc = ScanService(db_session)
+    scan = svc.create_scan(test_user.id, type("ScanCreate", (), {"input_type": "image", "barcode": None})())
+    db_scan = db_session.query(Scan).filter_by(id=scan.id).first()
+    db_scan.image_ref = "scan_123_front.jpg"
+    db_session.add(db_scan)
+    db_session.commit()
+
+    try:
+        svc.trigger_ocr(test_user.id, str(scan.id))
+        raise AssertionError("Expected OcrEngineUnavailableError")
+    except OcrEngineUnavailableError as exc:
+        assert "OCR engine" in exc.message
+
+
+@patch("app.services.scan_service._download_from_supabase")
+@patch("app.services.scan_service._check_tesseract_available")
+def test_trigger_ocr_reports_download_failure(
+    mock_tesseract_check, mock_download, db_session, test_user
+):
+    """trigger_ocr raises OcrImageDownloadError when Supabase download fails."""
+    mock_tesseract_check.return_value = {
+        "available": True,
+        "path": "/usr/bin/tesseract",
+        "version": "tesseract 5.3.0",
+        "error": None,
+    }
+    mock_download.side_effect = OcrImageDownloadError("network timeout")
+
+    svc = ScanService(db_session)
+    scan = svc.create_scan(test_user.id, type("ScanCreate", (), {"input_type": "image", "barcode": None})())
+    db_scan = db_session.query(Scan).filter_by(id=scan.id).first()
+    db_scan.image_ref = "scan_123_front.jpg"
+    db_session.add(db_scan)
+
+    scan_image = ScanImage(
+        scan_id=str(scan.id),
+        image_type="front",
+        image_ref="scan_123_front.jpg",
+        image_order=0,
+    )
+    db_session.add(scan_image)
+    db_session.commit()
+
+    try:
+        svc.trigger_ocr(test_user.id, str(scan.id))
+        raise AssertionError("Expected OcrImageDownloadError")
+    except OcrImageDownloadError:
+        pass  # expected
+
+
+@patch("pytesseract.image_to_data")
+def test_valid_food_label_produces_readable_ocr(mock_image_to_data, tmp_path):
+    """A valid food-label image produces readable OCR text via primary pass."""
+    mock_image_to_data.return_value = _fake_tesseract_data(
+        "NESTLE MAGGI 2-MINUTE NOODLES "
+        "Energy 380 kcal Total Fat 14 g Saturated Fat 5.0 g "
+        "Carbohydrate 65 g Sugar 25 g Protein 9 g Sodium 320 mg",
+        conf=90.0,
+    )
+    svc = ScanService.__new__(ScanService)
+
+    img = Image.new("RGB", (800, 600), color="white")
+    png_path = tmp_path / "label.png"
+    img.save(png_path, format="PNG")
+
+    result = svc._run_ocr_pipeline(str(png_path))
+    assert result["raw_text"]
+    assert "MAGGI" in result["raw_text"].upper()
+    assert result["confidence"] > 0
+    assert result["_ocr_variant"] == "grayscale_autocontrast"
+    assert result["_ocr_psm"] == "6"
+
+
+@patch("pytesseract.image_to_data")
+def test_poor_lighting_uses_fallback_preprocessing(mock_image_to_data, tmp_path):
+    """A low-contrast image triggers fallback preprocessing (escalation)."""
+    mock_image_to_data.side_effect = [
+        _fake_tesseract_data("blurry dark image", conf=20.0),
+        _fake_tesseract_data(
+            "NESTLE MAGGI NOODLES Energy 380 kcal Total Fat 14 g Protein 9 g",
+            conf=85.0,
+        ),
+    ]
+    svc = ScanService.__new__(ScanService)
+
+    img = Image.new("RGB", (800, 600), color="gray")
+    png_path = tmp_path / "low_contrast.png"
+    img.save(png_path, format="PNG")
+
+    result = svc._run_ocr_pipeline(str(png_path))
+    assert result["raw_text"]
+    assert "MAGGI" in result["raw_text"].upper()
+    assert mock_image_to_data.call_count >= 2

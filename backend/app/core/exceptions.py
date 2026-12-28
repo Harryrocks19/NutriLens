@@ -56,6 +56,30 @@ class OcrFailedError(NutriLensError):
     code = "OCR_FAILED"
 
 
+class OcrEngineUnavailableError(NutriLensError):
+    """Tesseract OCR engine is not installed or not executable."""
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "OCR_ENGINE_UNAVAILABLE"
+
+
+class OcrImageDownloadError(NutriLensError):
+    """Failed to download image from storage."""
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    code = "OCR_IMAGE_DOWNLOAD_ERROR"
+
+
+class OcrInvalidImageError(NutriLensError):
+    """Image is invalid, corrupted, or unsupported format."""
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    code = "OCR_INVALID_IMAGE"
+
+
+class OcrNoReadableTextError(NutriLensError):
+    """OCR engine ran but produced no readable text."""
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    code = "OCR_NO_READABLE_TEXT"
+
+
 class InsufficientDataError(NutriLensError):
     status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
     code = "INSUFFICIENT_DATA"

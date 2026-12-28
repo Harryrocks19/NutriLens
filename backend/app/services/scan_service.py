@@ -1,7 +1,9 @@
 import io
 import json
+import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +22,11 @@ from app.core.config import settings
 from app.core.exceptions import (
     InsufficientDataError,
     NotFoundError,
+    OcrEngineUnavailableError,
     OcrFailedError,
+    OcrImageDownloadError,
+    OcrInvalidImageError,
+    OcrNoReadableTextError,
     RateLimitedError,
 )
 from app.models.analysis import AnalysisResult
@@ -66,6 +72,141 @@ _ocr_slot_semaphore = threading.Semaphore(2)
 # scan-status check below it prevents duplicate OCR work in the common case.
 _ocr_locks: dict[str, threading.Lock] = {}
 _ocr_locks_guard = threading.Lock()
+
+logger = logging.getLogger("nutrilens.ocr")
+
+
+def _check_tesseract_available() -> dict[str, Any]:
+    """Check whether the Tesseract executable is installed and runnable.
+
+    Returns a dict with:
+      - available: True if the tesseract binary is found in PATH
+      - path: The resolved path to the tesseract binary, or None
+      - version: Tesseract version string if runnable, or None
+      - error: Error message if unavailable, or None
+    """
+    tesseract_path = shutil.which("tesseract")
+    if not tesseract_path:
+        return {
+            "available": False,
+            "path": None,
+            "version": None,
+            "error": "tesseract binary not found in PATH",
+        }
+
+    try:
+        import subprocess
+
+        result = subprocess.run(  # noqa: S603 — tesseract_path comes from shutil.which, not user input
+            [tesseract_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode == 0:
+            # First line looks like: "tesseract 5.3.0"
+            version_line = result.stdout.strip().splitlines()[0]
+            return {
+                "available": True,
+                "path": tesseract_path,
+                "version": version_line,
+                "error": None,
+            }
+        return {
+            "available": False,
+            "path": tesseract_path,
+            "version": None,
+            "error": f"tesseract --version exited with code {result.returncode}",
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "path": tesseract_path,
+            "version": None,
+            "error": f"failed to execute tesseract: {exc}",
+        }
+
+
+# ── OCR diagnostics ──────────────────────────────────────────────────
+
+
+class OcrDiagnostics:
+    """Collects per-scan OCR diagnostic information for observability.
+
+    Never logs authentication tokens, signed URL credentials, or private
+    user information. All fields are safe to include in server logs.
+    """
+
+    def __init__(self) -> None:
+        self.download_success: bool = False
+        self.download_error: str | None = None
+        self.downloaded_bytes: int = 0
+        self.image_format: str | None = None
+        self.image_dimensions: str | None = None
+        self.decoding_success: bool = False
+        self.decoding_error: str | None = None
+        self.tesseract_available: bool = False
+        self.tesseract_error: str | None = None
+        self.passes_attempted: int = 0
+        self.passes_succeeded: int = 0
+        self.ocr_output_length: int = 0
+        self.successful_pass_variant: str | None = None
+        self.successful_pass_psm: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "download_success": self.download_success,
+            "download_error": self.download_error,
+            "downloaded_bytes": self.downloaded_bytes,
+            "image_format": self.image_format,
+            "image_dimensions": self.image_dimensions,
+            "decoding_success": self.decoding_success,
+            "decoding_error": self.decoding_error,
+            "tesseract_available": self.tesseract_available,
+            "tesseract_error": self.tesseract_error,
+            "passes_attempted": self.passes_attempted,
+            "passes_succeeded": self.passes_succeeded,
+            "ocr_output_length": self.ocr_output_length,
+            "successful_pass_variant": self.successful_pass_variant,
+            "successful_pass_psm": self.successful_pass_psm,
+        }
+
+
+def _validate_image_bytes(image_bytes: bytes, filename: str) -> dict[str, Any]:
+    """Validate downloaded image bytes before OCR processing.
+
+    Returns a dict with:
+      - valid: True if the image is valid and decodable
+      - format: Detected image format (e.g., "JPEG", "PNG")
+      - dimensions: "WxH" string, or None
+      - error: Error message if invalid, or None
+    """
+    if not image_bytes:
+        return {
+            "valid": False,
+            "format": None,
+            "dimensions": None,
+            "error": "downloaded image bytes are empty",
+        }
+
+    try:
+        img = Image.open(io.BytesIO(image_bytes))
+        img.verify()
+        img = Image.open(io.BytesIO(image_bytes))
+        return {
+            "valid": True,
+            "format": img.format,
+            "dimensions": f"{img.size[0]}x{img.size[1]}",
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "valid": False,
+            "format": None,
+            "dimensions": None,
+            "error": f"failed to decode image: {exc}",
+        }
+
 
 # Brand detection: ALL-CAPS short lines common on Indian packaging
 _BRAND_PATTERNS = [
@@ -124,12 +265,20 @@ def _supabase_storage_path(scan_id: str, filename: str) -> str:
 
 
 def _download_from_supabase(supabase: Client, storage_path: str) -> bytes:
-    """Download image bytes from Supabase Storage."""
+    """Download image bytes from Supabase Storage.
+
+    Raises OcrImageDownloadError on failure so callers can distinguish
+    download failures from OCR engine failures.
+    """
     try:
         result = supabase.storage.from_(_SUPABASE_BUCKET).download(storage_path)
+        if not result:
+            raise OcrImageDownloadError("downloaded image bytes are empty")
         return result
+    except OcrImageDownloadError:
+        raise
     except Exception as exc:
-        raise OcrFailedError(f"Failed to download image from storage: {exc}") from exc
+        raise OcrImageDownloadError(f"failed to download image from storage: {exc}") from exc
 
 
 class ScanService:
@@ -413,6 +562,21 @@ class ScanService:
         if scan.status == "ocr_processing":
             return ScanRead.model_validate(scan)
 
+        # Check Tesseract availability before doing any work.
+        tesseract_check = _check_tesseract_available()
+        if not tesseract_check["available"]:
+            logger.error(
+                "OCR engine unavailable: %s", tesseract_check["error"],
+                extra={"scan_id": scan_id},
+            )
+            scan.status = "ocr_failed"
+            self.db.commit()
+            self.db.refresh(scan)
+            raise OcrEngineUnavailableError(
+                "OCR engine is not available on the server. "
+                "Please try again later or contact support."
+            )
+
         # Mark OCR as in progress before starting work.
         scan.status = "ocr_processing"
         scan.raw_ocr_text = None
@@ -450,14 +614,42 @@ class ScanService:
             best_nutrition_raw = None
             best_confidence_components: dict[str, float] = {}
             processed_any = False
+            any_download_failure = False
+            any_invalid_image = False
+            any_ocr_no_text = False
+            last_error: str | None = None
 
             for img_record in images:
+                # --- Download image from Supabase Storage ---
                 try:
                     supabase = _get_supabase_client()
                     image_bytes = _download_from_supabase(supabase, img_record.image_ref)
-                except OcrFailedError:  # noqa: S112 — intentional: skip failed image
+                except OcrImageDownloadError as exc:
+                    logger.warning(
+                        "Image download failed for scan %s image %s: %s",
+                        scan_id, img_record.image_ref, exc,
+                    )
+                    any_download_failure = True
+                    last_error = str(exc)
                     continue
-                except Exception as exc:  # noqa: S112 — intentional: skip failed image
+                except Exception as exc:  # noqa: S112 — unexpected download error
+                    logger.warning(
+                        "Unexpected error downloading image for scan %s: %s",
+                        scan_id, exc,
+                    )
+                    any_download_failure = True
+                    last_error = str(exc)
+                    continue
+
+                # --- Validate image bytes ---
+                validation = _validate_image_bytes(image_bytes, img_record.image_ref)
+                if not validation["valid"]:
+                    logger.warning(
+                        "Invalid image for scan %s image %s: %s",
+                        scan_id, img_record.image_ref, validation["error"],
+                    )
+                    any_invalid_image = True
+                    last_error = validation["error"]
                     continue
 
                 # Write to a temporary file for Tesseract OCR processing
@@ -475,9 +667,24 @@ class ScanService:
                                 os.unlink(tmp_path)
                             except OSError:
                                 pass
-                except OcrFailedError:  # noqa: S112 — intentional: skip failed image OCR
+                except OcrNoReadableTextError:
+                    any_ocr_no_text = True
+                    last_error = "OCR produced no readable text from this image."
                     continue
-                except Exception as exc:  # noqa: S112 — intentional: skip failed image OCR
+                except OcrFailedError as exc:
+                    # Timeout or other OCR failure — log and continue to next image
+                    logger.warning(
+                        "OCR failed for scan %s image %s: %s",
+                        scan_id, img_record.image_ref, exc,
+                    )
+                    last_error = str(exc)
+                    continue
+                except Exception as exc:  # noqa: S112 — unexpected OCR error
+                    logger.warning(
+                        "Unexpected OCR error for scan %s image %s: %s",
+                        scan_id, img_record.image_ref, exc,
+                    )
+                    last_error = str(exc)
                     continue
 
                 processed_any = True
@@ -491,13 +698,38 @@ class ScanService:
                     best_nutrition_raw = ocr_result.get("nutrition_raw")
                     best_confidence_components = ocr_result.get("confidence_components", {})
 
+            # --- Determine final outcome ---
             if not processed_any or not all_raw_texts:
-                # No readable text could be extracted — preserve the image and
-                # mark the scan as failed so the client can offer a retry.
+                # No image could be processed at all. Distinguish the cause.
+                if any_download_failure:
+                    scan.status = "ocr_failed"
+                    self.db.commit()
+                    self.db.refresh(scan)
+                    raise OcrImageDownloadError(
+                        last_error or "Failed to download image(s) from storage."
+                    )
+                if any_invalid_image:
+                    scan.status = "ocr_failed"
+                    self.db.commit()
+                    self.db.refresh(scan)
+                    raise OcrInvalidImageError(
+                        last_error or "One or more images could not be decoded."
+                    )
+                if any_ocr_no_text:
+                    scan.status = "ocr_failed"
+                    self.db.commit()
+                    self.db.refresh(scan)
+                    raise OcrNoReadableTextError(
+                        "OCR completed but no readable text was found in any image. "
+                        "Please upload a clearer photo of the product label."
+                    )
+                # Generic fallback
                 scan.status = "ocr_failed"
                 self.db.commit()
                 self.db.refresh(scan)
-                raise OcrFailedError("OCR produced no readable text from any image.")
+                raise OcrFailedError(
+                    last_error or "OCR produced no readable text from any image."
+                )
 
             # Combine raw texts from all images
             combined_raw_text = "\n\n".join(all_raw_texts)
@@ -577,7 +809,7 @@ class ScanService:
                 best_result = escalated
 
         if not best_result or not best_result.get("raw_text"):
-            raise OcrFailedError("OCR produced no readable text from the image.")
+            raise OcrNoReadableTextError("OCR produced no readable text from the image.")
 
         raw_text = best_result["raw_text"].strip()
         tesseract_conf = best_result["confidence"]
