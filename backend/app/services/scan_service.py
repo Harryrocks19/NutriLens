@@ -6,6 +6,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
@@ -52,12 +53,26 @@ _nutrition_extractor = NutritionExtractor()
 # the work strictly: one efficient primary pass, at most one escalation,
 # a hard processing deadline, downscaled input images, and a hard cap on
 # Tesseract invocations per image.
-_OCR_DEADLINE_SECONDS = 90          # hard processing deadline per scan
+_OCR_DEADLINE_SECONDS = 90          # hard processing deadline per scan (never raised)
 _OCR_MAX_IMAGE_DIMENSION = 1600     # downscale input before OCR (bounds memory/CPU)
 _OCR_PRIMARY_PSM = "6"              # single uniform block of text — best for labels
 _OCR_ESCALATE_CONFIDENCE = 0.55     # below this → try an extra preprocessing variant
 _OCR_ESCALATE_MIN_KEYWORDS = 2      # fewer nutrition keywords than this → escalate
 _MAX_TESSERACT_CALLS = 4            # hard cap on Tesseract invocations per image
+
+# Per-Tesseract-subprocess timeout. pytesseract 0.3.13 supports a timeout
+# argument and kills the Tesseract subprocess when it expires. Passing an
+# explicit (short) timeout is what makes the 90s deadline actually bound the
+# work instead of leaving a runaway Tesseract process in the background.
+_TESSERACT_TIMEOUT_SECONDS = 25     # max wall time for a single Tesseract call
+
+# Supabase Storage download timeout. The supabase-py download() call has no
+# built-in timeout, so we enforce one ourselves to detect failed downloads
+# immediately instead of waiting indefinitely.
+_SUPASBASE_DOWNLOAD_TIMEOUT_SECONDS = 20  # max wall time for a storage download
+
+# Tesseract language data required for OCR.
+_OCR_LANGUAGE = "eng"
 
 # Bounded executor for CPU-bound OCR work (avoids thread explosion on Render).
 _ocr_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nutrilens-ocr")
@@ -106,6 +121,16 @@ def _check_tesseract_available() -> dict[str, Any]:
         if result.returncode == 0:
             # First line looks like: "tesseract 5.3.0"
             version_line = result.stdout.strip().splitlines()[0]
+            # Verify the English language data pack is installed. Without it
+            # Tesseract runs but produces no usable output for English labels.
+            langs = _list_tesseract_languages(tesseract_path)
+            if _OCR_LANGUAGE not in langs:
+                return {
+                    "available": False,
+                    "path": tesseract_path,
+                    "version": version_line,
+                    "error": f"Tesseract language data '{_OCR_LANGUAGE}' not installed (available: {', '.join(langs) if langs else 'none'})",
+                }
             return {
                 "available": True,
                 "path": tesseract_path,
@@ -125,6 +150,30 @@ def _check_tesseract_available() -> dict[str, Any]:
             "version": None,
             "error": f"failed to execute tesseract: {exc}",
         }
+
+
+def _list_tesseract_languages(tesseract_path: str) -> list[str]:
+    """Return the list of language codes Tesseract can use.
+
+    Used to verify the English language data pack is installed before OCR.
+    Never logs credentials or user data.
+    """
+    try:
+        import subprocess  # noqa: PLC0415 — imported locally to keep module import light
+
+        result = subprocess.run(  # noqa: S603 — path from shutil.which, not user input
+            [tesseract_path, "--list-langs"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            return []
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        # First line is a header like "List of available languages (3):"
+        return lines[1:] if len(lines) > 1 else []
+    except Exception:
+        return []
 
 
 # ── OCR diagnostics ──────────────────────────────────────────────────
@@ -265,20 +314,50 @@ def _supabase_storage_path(scan_id: str, filename: str) -> str:
 
 
 def _download_from_supabase(supabase: Client, storage_path: str) -> bytes:
-    """Download image bytes from Supabase Storage.
+    """Download image bytes from Supabase Storage with an explicit timeout.
+
+    The supabase-py download() call has no built-in timeout, so we run it in a
+    worker thread and join with a hard deadline. A hung download is detected
+    and reported immediately instead of waiting indefinitely.
 
     Raises OcrImageDownloadError on failure so callers can distinguish
     download failures from OCR engine failures.
     """
-    try:
-        result = supabase.storage.from_(_SUPABASE_BUCKET).download(storage_path)
-        if not result:
-            raise OcrImageDownloadError("downloaded image bytes are empty")
-        return result
-    except OcrImageDownloadError:
-        raise
-    except Exception as exc:
-        raise OcrImageDownloadError(f"failed to download image from storage: {exc}") from exc
+    result_box: dict[str, Any] = {}
+    error_box: dict[str, BaseException] = {}
+
+    def _download() -> None:
+        try:
+            result_box["data"] = supabase.storage.from_(_SUPABASE_BUCKET).download(
+                storage_path
+            )
+        except BaseException as exc:  # noqa: BLE001 — capture any download failure
+            error_box["error"] = exc
+
+    thread = threading.Thread(target=_download, daemon=True, name="nutrilens-supabase-download")
+    thread.start()
+    thread.join(timeout=_SUPASBASE_DOWNLOAD_TIMEOUT_SECONDS)
+
+    if thread.is_alive():
+        # Daemon thread will be discarded when the process exits, but the
+        # underlying HTTP request may linger. Report the timeout immediately.
+        raise OcrImageDownloadError(
+            f"image download from storage timed out after "
+            f"{_SUPASBASE_DOWNLOAD_TIMEOUT_SECONDS}s"
+        )
+
+    if "error" in error_box:
+        exc = error_box["error"]
+        if isinstance(exc, OcrImageDownloadError):
+            raise exc
+        raise OcrImageDownloadError(
+            f"failed to download image from storage: {exc}"
+        ) from exc
+
+    result = result_box.get("data")
+    if not result:
+        raise OcrImageDownloadError("downloaded image bytes are empty")
+    return result
 
 
 class ScanService:
@@ -620,7 +699,10 @@ class ScanService:
             last_error: str | None = None
 
             for img_record in images:
+                stage_timing: dict[str, float] = {}
+
                 # --- Download image from Supabase Storage ---
+                t0 = time.monotonic()
                 try:
                     supabase = _get_supabase_client()
                     image_bytes = _download_from_supabase(supabase, img_record.image_ref)
@@ -640,9 +722,12 @@ class ScanService:
                     any_download_failure = True
                     last_error = str(exc)
                     continue
+                stage_timing["download_s"] = round(time.monotonic() - t0, 3)
 
-                # --- Validate image bytes ---
+                # --- Validate / decode image bytes ---
+                t0 = time.monotonic()
                 validation = _validate_image_bytes(image_bytes, img_record.image_ref)
+                stage_timing["decode_s"] = round(time.monotonic() - t0, 3)
                 if not validation["valid"]:
                     logger.warning(
                         "Invalid image for scan %s image %s: %s",
@@ -686,6 +771,23 @@ class ScanService:
                     )
                     last_error = str(exc)
                     continue
+
+                # Merge OCR stage timings (download, decode, tesseract) and log.
+                ocr_timing = ocr_result.get("_ocr_stage_timing_s", {}) or {}
+                stage_timing.update(ocr_timing)
+                stage_timing["total_s"] = round(sum(stage_timing.values()), 3)
+                logger.info(
+                    "OCR stage timing scan_id=%s image=%s bytes=%d format=%s dims=%s "
+                    "text_len=%d tesseract_duration_s=%s timing=%s",
+                    scan_id,
+                    img_record.image_ref,
+                    len(image_bytes),
+                    validation.get("format"),
+                    validation.get("dimensions"),
+                    ocr_result.get("_tesseract_text_len", 0),
+                    ocr_result.get("_tesseract_duration_s"),
+                    stage_timing,
+                )
 
                 processed_any = True
                 all_raw_texts.append(f"[{img_record.image_type}]\n{ocr_result['raw_text']}")
@@ -767,19 +869,31 @@ class ScanService:
 
         Returns dict with raw_text, confidence, product_name, brand, nutrition_raw.
         """
+        import time as _time
+
         import pytesseract
 
         # Set tesseract command from config if provided
         if settings.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
 
-        # 1. Load and downscale large images to bound memory/CPU.
+        stage_timing: dict[str, float] = {}
+
+        # 1. Load image, correct EXIF orientation, and downscale to bound
+        #    memory/CPU. EXIF transpose rotates camera photos that carry an
+        #    orientation tag so the label is upright for OCR.
+        t0 = _time.monotonic()
         try:
             pil_image = Image.open(image_path)
         except Exception as exc:
             raise OcrFailedError(f"Failed to open image: {exc}") from exc
-
+        try:
+            pil_image = ImageOps.exif_transpose(pil_image)
+        except Exception:
+            # EXIF correction is best-effort; proceed with the image as-is.
+            pass
         pil_image = self._downscale_for_ocr(pil_image)
+        stage_timing["load_and_prepare_s"] = round(_time.monotonic() - t0, 3)
 
         # Primary OCR configuration: grayscale + autocontrast, PSM 6.
         primary_variants = [("grayscale_autocontrast", self._preprocess_primary(pil_image))]
@@ -790,7 +904,9 @@ class ScanService:
         ]
 
         # 2. Primary pass — single variant, single PSM, single Tesseract call.
+        t0 = _time.monotonic()
         best_result = self._ocr_best_pass(primary_variants, [_OCR_PRIMARY_PSM])
+        stage_timing["primary_ocr_s"] = round(_time.monotonic() - t0, 3)
 
         # 3. Escalate only when necessary (low confidence or missing nutrition keywords).
         needs_escalation = (
@@ -801,10 +917,12 @@ class ScanService:
             < _OCR_ESCALATE_MIN_KEYWORDS
         )
         if needs_escalation and best_result is not None:
+            t0 = _time.monotonic()
             # Escalation uses the same primary PSM but a different preprocessing
             # variant; this bounds total Tesseract calls to 1 (primary) + 2
             # (escalation) = 3 per image, within _MAX_TESSERACT_CALLS.
             escalated = self._ocr_best_pass(escalation_variants, [_OCR_PRIMARY_PSM])
+            stage_timing["escalation_ocr_s"] = round(_time.monotonic() - t0, 3)
             if escalated and self._pass_score(escalated) > self._pass_score(best_result):
                 best_result = escalated
 
@@ -823,6 +941,10 @@ class ScanService:
             raw_text, tesseract_conf, product_name, brand, nutrition_raw
         )
 
+        total_ocr_s = round(
+            stage_timing.get("primary_ocr_s", 0) + stage_timing.get("escalation_ocr_s", 0),
+            3,
+        )
         return {
             "raw_text": raw_text,
             "confidence": confidence,
@@ -832,6 +954,9 @@ class ScanService:
             "nutrition_raw": nutrition_raw,
             "_ocr_variant": best_result["variant"],
             "_ocr_psm": best_result["psm"],
+            "_ocr_stage_timing_s": stage_timing,
+            "_ocr_total_ocr_s": total_ocr_s,
+            "_ocr_text_len": len(raw_text),
         }
 
     @staticmethod
@@ -1027,24 +1152,83 @@ class ScanService:
         Uses image_to_data (single invocation) which returns both the
         recognised text and per-word confidences — avoids the previous
         double invocation (image_to_data + image_to_string).
+
+        A hard subprocess timeout is passed to pytesseract. When it expires,
+        pytesseract terminates/kills the Tesseract subprocess and raises
+        RuntimeError, so a slow or hung OCR call can never block forever.
         """
+        import time as _time
+
         import pytesseract
 
         if settings.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
         config = f"--psm {psm}"
-        data = pytesseract.image_to_data(
-            image, lang="eng", config=config, output_type=pytesseract.Output.DICT
-        )
-        # Reconstruct text from per-word data so text and confidence come from
-        # the same Tesseract invocation.
-        words = [t for t in data.get("text", []) if t and t.strip()]
-        raw_text = " ".join(words).strip()
+        start = _time.monotonic()
+        try:
+            data = pytesseract.image_to_data(
+                image,
+                lang=_OCR_LANGUAGE,
+                config=config,
+                output_type=pytesseract.Output.DICT,
+                timeout=_TESSERACT_TIMEOUT_SECONDS,
+            )
+        except RuntimeError as exc:
+            # pytesseract raises RuntimeError('Tesseract process timeout') when
+            # the Tesseract subprocess is killed due to the timeout above.
+            elapsed = _time.monotonic() - start
+            logger.warning(
+                "Tesseract OCR subprocess killed after %.1fs (psm=%s): %s",
+                elapsed,
+                psm,
+                exc,
+            )
+            raise OcrFailedError(
+                f"Tesseract OCR exceeded {_TESSERACT_TIMEOUT_SECONDS}s timeout"
+            ) from exc
+        except Exception as exc:  # noqa: S112 — treat any Tesseract error as a failed pass
+            elapsed = _time.monotonic() - start
+            logger.warning(
+                "Tesseract OCR error after %.1fs (psm=%s): %s", elapsed, psm, exc
+            )
+            raise OcrFailedError(f"Tesseract OCR failed: {exc}") from exc
+        elapsed = _time.monotonic() - start
+        # Reconstruct text preserving line structure: group words by their
+        # vertical position (top) so product/brand line-based extraction works.
+        # Binning tops within a small tolerance treats words on the same line
+        # together even if their top values differ by a pixel or two.
+        line_groups: dict[int, list[tuple[int, str]]] = {}
         confidences = [c for c in data.get("conf", []) if c > 0]
+        for idx, word in enumerate(data.get("text", [])):
+            if not word or not word.strip():
+                continue
+            try:
+                top = int(data.get("top", [0])[idx])
+                left = int(data.get("left", [0])[idx])
+            except (IndexError, ValueError):
+                top, left = 0, 0
+            bin_top = (top // 6) * 6
+            line_groups.setdefault(bin_top, []).append((left, word.strip()))
+        # Order lines top-to-bottom; within a line, words left-to-right.
+        lines_out = []
+        for bin_top in sorted(line_groups.keys()):
+            words_in_line = [w for _, w in sorted(line_groups[bin_top], key=lambda p: p[0])]
+            lines_out.append(" ".join(words_in_line))
+        raw_text = "\n".join(lines_out).strip()
         avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+        logger.debug(
+            "Tesseract pass psm=%s duration=%.1fs text_len=%d lines=%d avg_conf=%.2f",
+            psm,
+            elapsed,
+            len(raw_text),
+            len(lines_out),
+            avg_confidence / 100.0,
+        )
         return {
             "raw_text": raw_text,
             "confidence": round(avg_confidence / 100.0, 3),
+            "_tesseract_duration_s": round(elapsed, 3),
+            "_tesseract_text_len": len(raw_text),
         }
 
     @staticmethod
