@@ -62,9 +62,12 @@ _MAX_TESSERACT_CALLS = 4            # hard cap on Tesseract invocations per imag
 
 # Per-Tesseract-subprocess timeout. pytesseract 0.3.13 supports a timeout
 # argument and kills the Tesseract subprocess when it expires. Passing an
-# explicit (short) timeout is what makes the 90s deadline actually bound the
-# work instead of leaving a runaway Tesseract process in the background.
-_TESSERACT_TIMEOUT_SECONDS = 25     # max wall time for a single Tesseract call
+# explicit (short) timeout is what makes the overall deadline actually bound
+# the work instead of leaving a runaway Tesseract process in the background.
+# Kept small enough that even _MAX_TESSERACT_CALLS calls fit well within the
+# 90s outer deadline, so the OCR future always completes before the deadline
+# and its semaphore slot is always released.
+_TESSERACT_TIMEOUT_SECONDS = 18     # max wall time for a single Tesseract call
 
 # Supabase Storage download timeout. The supabase-py download() call has no
 # built-in timeout, so we enforce one ourselves to detect failed downloads
@@ -73,6 +76,12 @@ _SUPASBASE_DOWNLOAD_TIMEOUT_SECONDS = 20  # max wall time for a storage download
 
 # Tesseract language data required for OCR.
 _OCR_LANGUAGE = "eng"
+
+# Pipeline-level time limit. _run_ocr_pipeline must always complete before the
+# 90s outer deadline in _run_ocr_with_deadline, otherwise the semaphore slot
+# would be held past the deadline and could exhaust capacity. 82s leaves margin
+# for the executor handoff and the done-callback release.
+_OCR_PIPELINE_TIME_LIMIT = 82.0
 
 # Bounded executor for CPU-bound OCR work (avoids thread explosion on Render).
 _ocr_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nutrilens-ocr")
@@ -89,6 +98,15 @@ _ocr_locks: dict[str, threading.Lock] = {}
 _ocr_locks_guard = threading.Lock()
 
 logger = logging.getLogger("nutrilens.ocr")
+
+
+def active_ocr_tasks() -> int:
+    """Return the number of OCR worker slots currently occupied.
+
+    Safe for diagnostics/logging. Never logs credentials or user data.
+    Semaphore(2) starts with 2 available permits; occupied = 2 - available.
+    """
+    return 2 - _ocr_slot_semaphore._value  # type: ignore[attr-defined]
 
 
 def _check_tesseract_available() -> dict[str, Any]:
@@ -576,41 +594,75 @@ class ScanService:
                 _ocr_locks[scan_id] = lock
             return lock
 
-    def _run_ocr_with_deadline(self, tmp_path: str) -> dict:
+    def _run_ocr_with_deadline(self, tmp_path: str, scan_id: str = "unknown") -> dict:
         """Run the CPU-bound OCR pipeline inside the executor with a hard deadline.
 
         Bounded admission: if both OCR worker slots are occupied, reject
         immediately with a retryable error instead of queueing indefinitely.
-        A timed-out request does NOT release its slot; the slot is released
-        only when the underlying OCR future actually finishes or fails.
+
+        The slot is released only when the underlying OCR future actually
+        finishes or fails (via the done-callback). Because _run_ocr_pipeline is
+        bounded to _OCR_PIPELINE_TIME_LIMIT (< _OCR_DEADLINE_SECONDS), the
+        future always completes before the outer deadline, so slots are never
+        held past the deadline and capacity is never permanently exhausted.
         """
-        # Try to acquire a worker slot without blocking.
+        # Admission: try to acquire a worker slot without blocking.
+        occupied_before = active_ocr_tasks()
         if not _ocr_slot_semaphore.acquire(blocking=False):
+            logger.warning(
+                "OCR admission REJECTED scan_id=%s active_tasks=%d (slots full)",
+                scan_id, occupied_before,
+            )
             raise RateLimitedError(
                 "OCR server is busy. Please try again shortly."
             )
 
+        logger.info(
+            "OCR admission ACCEPTED scan_id=%s active_tasks=%d",
+            scan_id, occupied_before + 1,
+        )
+
+        t0 = time.monotonic()
         try:
             future = _ocr_executor.submit(self._run_ocr_pipeline, tmp_path)
         except Exception:
             # Submit failed — release the slot we just acquired.
             _ocr_slot_semaphore.release()
+            logger.warning(
+                "OCR executor submit failed scan_id=%s slot_released "
+                "duration_s=%.3f", scan_id, time.monotonic() - t0,
+            )
             raise
 
         def _release_slot(fut: Any) -> None:
+            duration = time.monotonic() - t0
             try:
                 _ocr_slot_semaphore.release()
             except ValueError:
                 # Defensive: release without matching acquire should not crash.
                 pass
+            logger.info(
+                "OCR slot released scan_id=%s duration_s=%.3f active_tasks=%d",
+                scan_id, duration, active_ocr_tasks(),
+            )
 
         future.add_done_callback(_release_slot)
 
         try:
-            return future.result(timeout=_OCR_DEADLINE_SECONDS)
+            result = future.result(timeout=_OCR_DEADLINE_SECONDS)
+            duration = time.monotonic() - t0
+            logger.info(
+                "OCR completed scan_id=%s duration_s=%.3f active_tasks=%d",
+                scan_id, duration, active_ocr_tasks(),
+            )
+            return result
         except FutureTimeoutError:
-            # Do NOT release the slot here — the Tesseract task is still
-            # running. The done-callback releases it when the task finishes.
+            duration = time.monotonic() - t0
+            logger.warning(
+                "OCR deadline EXCEEDED scan_id=%s duration_s=%.3f active_tasks=%d "
+                "(future still running; slot held until pipeline finishes)",
+                scan_id, duration, active_ocr_tasks(),
+            )
             raise OcrFailedError(
                 f"OCR processing deadline exceeded ({_OCR_DEADLINE_SECONDS}s). "
                 "Please retry or upload a smaller/clearer photo."
@@ -745,7 +797,7 @@ class ScanService:
                         tmp.write(image_bytes)
                         tmp_path = tmp.name
                     try:
-                        ocr_result = self._run_ocr_with_deadline(tmp_path)
+                        ocr_result = self._run_ocr_with_deadline(tmp_path, scan_id)
                     finally:
                         if tmp_path:
                             try:
@@ -895,6 +947,13 @@ class ScanService:
         pil_image = self._downscale_for_ocr(pil_image)
         stage_timing["load_and_prepare_s"] = round(_time.monotonic() - t0, 3)
 
+        # Pipeline-level clock: _run_ocr_pipeline must always complete before
+        # the 90s outer deadline so its semaphore slot is always released.
+        pipeline_t0 = _time.monotonic()
+
+        def _remaining_pipeline_budget_s() -> float:
+            return _OCR_PIPELINE_TIME_LIMIT - (_time.monotonic() - pipeline_t0)
+
         # Primary OCR configuration: grayscale + autocontrast, PSM 6.
         primary_variants = [("grayscale_autocontrast", self._preprocess_primary(pil_image))]
         # Escalation variants: used only when the primary pass is insufficient.
@@ -904,11 +963,18 @@ class ScanService:
         ]
 
         # 2. Primary pass — single variant, single PSM, single Tesseract call.
+        # Respect the pipeline time budget so the future completes before the
+        # outer deadline and the semaphore slot is always released.
         t0 = _time.monotonic()
-        best_result = self._ocr_best_pass(primary_variants, [_OCR_PRIMARY_PSM])
+        best_result = self._ocr_best_pass(
+            primary_variants, [_OCR_PRIMARY_PSM],
+            time_budget_s=_remaining_pipeline_budget_s(),
+        )
         stage_timing["primary_ocr_s"] = round(_time.monotonic() - t0, 3)
 
         # 3. Escalate only when necessary (low confidence or missing nutrition keywords).
+        # Only escalate if enough time remains for at least one more Tesseract
+        # call; otherwise the overall deadline would be at risk.
         needs_escalation = (
             not best_result
             or not best_result.get("raw_text")
@@ -917,14 +983,23 @@ class ScanService:
             < _OCR_ESCALATE_MIN_KEYWORDS
         )
         if needs_escalation and best_result is not None:
-            t0 = _time.monotonic()
-            # Escalation uses the same primary PSM but a different preprocessing
-            # variant; this bounds total Tesseract calls to 1 (primary) + 2
-            # (escalation) = 3 per image, within _MAX_TESSERACT_CALLS.
-            escalated = self._ocr_best_pass(escalation_variants, [_OCR_PRIMARY_PSM])
-            stage_timing["escalation_ocr_s"] = round(_time.monotonic() - t0, 3)
-            if escalated and self._pass_score(escalated) > self._pass_score(best_result):
-                best_result = escalated
+            if _remaining_pipeline_budget_s() <= _TESSERACT_TIMEOUT_SECONDS + 2.0:
+                # Not enough time for another (potentially slow) Tesseract call.
+                # Return the primary result rather than risking the deadline.
+                stage_timing["escalation_ocr_s"] = 0.0
+                stage_timing["escalation_skipped_deadline"] = True
+            else:
+                t0 = _time.monotonic()
+                # Escalation uses the same primary PSM but a different preprocessing
+                # variant; this bounds total Tesseract calls to 1 (primary) + 2
+                # (escalation) = 3 per image, within _MAX_TESSERACT_CALLS.
+                escalated = self._ocr_best_pass(
+                    escalation_variants, [_OCR_PRIMARY_PSM],
+                    time_budget_s=_remaining_pipeline_budget_s(),
+                )
+                stage_timing["escalation_ocr_s"] = round(_time.monotonic() - t0, 3)
+                if escalated and self._pass_score(escalated) > self._pass_score(best_result):
+                    best_result = escalated
 
         if not best_result or not best_result.get("raw_text"):
             raise OcrNoReadableTextError("OCR produced no readable text from the image.")
@@ -1000,21 +1075,35 @@ class ScanService:
         return Image.fromarray(adaptive)
 
     def _ocr_best_pass(
-        self, variants: list[tuple[str, Image.Image]], psm_modes: list[str]
+        self,
+        variants: list[tuple[str, Image.Image]],
+        psm_modes: list[str],
+        time_budget_s: float | None = None,
     ) -> dict | None:
         """Run OCR over variant/PSM combinations and return the best-scoring result.
 
         Stops at the first qualifying pass (high confidence) to save CPU, and
         never exceeds _MAX_TESSERACT_CALLS total Tesseract invocations.
+        Respects time_budget_s: stops attempting new passes when the pipeline
+        time budget is exhausted so the overall OCR future completes before
+        the outer deadline and its semaphore slot is always released.
         """
         best_result: dict | None = None
         best_score = -1.0
         calls = 0
+        pass_start = time.monotonic()
 
         for variant_name, variant_img in variants:
             for psm in psm_modes:
                 if calls >= _MAX_TESSERACT_CALLS:
                     break
+                # Honor the pipeline time budget: do not start another
+                # (potentially slow) Tesseract call if no time remains.
+                if time_budget_s is not None:
+                    elapsed = time.monotonic() - pass_start
+                    remaining = time_budget_s - elapsed
+                    if remaining <= _TESSERACT_TIMEOUT_SECONDS + 2.0:
+                        break
                 try:
                     result = self._run_ocr_with_psm(variant_img, psm)
                 except Exception:  # noqa: S112 — intentional: skip failed pass

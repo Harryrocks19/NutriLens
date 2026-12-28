@@ -31,6 +31,7 @@ from app.services.scan_service import (
     _check_tesseract_available,
     _ocr_slot_semaphore,
     _validate_image_bytes,
+    active_ocr_tasks,
 )
 
 # ── Helpers ──────────────────────────────────────────────────────────────
@@ -657,3 +658,221 @@ def test_poor_lighting_uses_fallback_preprocessing(mock_image_to_data, tmp_path)
     assert result["raw_text"]
     assert "MAGGI" in result["raw_text"].upper()
     assert mock_image_to_data.call_count >= 2
+
+
+# ── Admission / slot lifecycle regression tests (HTTP 429 fix) ────────────
+
+def test_completed_ocr_task_releases_slot_for_next_request():
+    """A completed OCR task releases its slot so the next request succeeds."""
+    _reset_semaphore()
+    try:
+        before = active_ocr_tasks()
+        svc = ScanService.__new__(ScanService)
+        with patch(
+            "pytesseract.image_to_data",
+            return_value=_fake_tesseract_data("processed text", conf=90.0),
+        ):
+            path = _write_temp_png()
+            result = svc._run_ocr_with_deadline(path)
+            assert result["raw_text"] == "processed text"
+            assert active_ocr_tasks() == before, active_ocr_tasks()
+
+            path2 = _write_temp_png()
+            result2 = svc._run_ocr_with_deadline(path2)
+            assert result2["raw_text"] == "processed text"
+            assert active_ocr_tasks() == before, active_ocr_tasks()
+    finally:
+        _reset_semaphore()
+
+
+def test_timed_out_ocr_task_eventually_releases_capacity():
+    """A task that exceeds the outer deadline still releases its slot when the
+    background future finally completes; capacity is restored for new scans."""
+    _reset_semaphore()
+    block_event = threading.Event()
+    try:
+        import app.services.scan_service as scan_service_module
+
+        original_deadline = scan_service_module._OCR_DEADLINE_SECONDS
+        scan_service_module._OCR_DEADLINE_SECONDS = 0.3
+        try:
+            before = active_ocr_tasks()
+            svc = ScanService.__new__(ScanService)
+            path = _write_temp_png()
+            with patch(
+                "pytesseract.image_to_data",
+                side_effect=lambda *a, **k: (
+                    block_event.wait(timeout=5),
+                    _fake_tesseract_data("blocked text", conf=90.0),
+                )[1],
+            ):
+                try:
+                    svc._run_ocr_with_deadline(path)
+                    raise AssertionError("Expected OcrFailedError on short deadline")
+                except OcrFailedError:
+                    pass
+            assert active_ocr_tasks() == before + 1, active_ocr_tasks()
+            block_event.set()
+            time.sleep(1.5)
+            assert active_ocr_tasks() == before, active_ocr_tasks()
+            path2 = _write_temp_png()
+            with patch(
+                "pytesseract.image_to_data",
+                return_value=_fake_tesseract_data("after release", conf=90.0),
+            ):
+                result = svc._run_ocr_with_deadline(path2)
+            assert result["raw_text"] == "after release"
+            assert active_ocr_tasks() == before, active_ocr_tasks()
+        finally:
+            scan_service_module._OCR_DEADLINE_SECONDS = original_deadline
+    finally:
+        block_event.set()
+        _reset_semaphore()
+
+
+def test_tesseract_timeout_terminates_and_raises_ocr_failed_error():
+    """Tesseract subprocess termination on timeout surfaces as OcrFailedError
+    at the single-pass level, never as an indefinite hang."""
+    svc = ScanService.__new__(ScanService)
+    img = Image.new("RGB", (400, 200), color="white")
+    with patch(
+        "pytesseract.image_to_data",
+        side_effect=RuntimeError("Tesseract process timeout"),
+    ):
+        try:
+            svc._run_ocr_with_psm(img, "6")
+            raise AssertionError(
+                "Expected OcrFailedError from tesseract timeout"
+            )
+        except OcrFailedError:
+            pass  # expected: subprocess terminated, converted to OcrFailedError
+
+
+def test_failed_supabase_download_does_not_occupy_ocr_capacity(
+    db_session, test_user
+):
+    """A Supabase download failure happens before semaphore admission, so no
+    OCR slot is consumed and capacity is preserved for subsequent scans."""
+    _reset_semaphore()
+    try:
+        before = active_ocr_tasks()
+
+        svc = ScanService(db_session)
+        scan = svc.create_scan(
+            test_user.id,
+            type("ScanCreate", (), {"input_type": "image", "barcode": None})(),
+        )
+        db_scan = db_session.query(Scan).filter_by(id=scan.id).first()
+        db_scan.image_ref = "scan_123_front.jpg"
+        db_session.add(db_scan)
+        db_session.commit()
+
+        scan_image = ScanImage(
+            scan_id=str(scan.id),
+            image_type="front",
+            image_ref="scan_123_front.jpg",
+            image_order=0,
+        )
+        db_session.add(scan_image)
+        db_session.commit()
+
+        with patch(
+            "app.services.scan_service._check_tesseract_available",
+            return_value={
+                "available": True,
+                "path": "/usr/bin/tesseract",
+                "version": "tesseract 5.0",
+                "error": None,
+            },
+        ), patch(
+            "app.services.scan_service._download_from_supabase",
+            side_effect=OcrImageDownloadError("network timeout"),
+        ):
+            try:
+                svc.trigger_ocr(test_user.id, str(scan.id))
+                raise AssertionError("Expected OcrImageDownloadError")
+            except OcrImageDownloadError:
+                pass
+
+        assert active_ocr_tasks() == before, active_ocr_tasks()
+
+        path = _write_temp_png()
+        with patch(
+            "pytesseract.image_to_data",
+            return_value=_fake_tesseract_data("capacity ok", conf=90.0),
+        ):
+            result = svc._run_ocr_with_deadline(path, scan_id=str(scan.id))
+        assert result["raw_text"] == "capacity ok"
+        assert active_ocr_tasks() == before, active_ocr_tasks()
+    finally:
+        _reset_semaphore()
+
+
+def test_concurrent_duplicate_requests_do_not_exhaust_capacity():
+    """While one OCR task occupies a slot, a third concurrent request is
+    rejected with a busy error; once tasks finish, capacity is restored."""
+    _reset_semaphore()
+    block_event = threading.Event()
+    try:
+        before = active_ocr_tasks()
+        svc = ScanService.__new__(ScanService)
+        path1 = _write_temp_png()
+        path2 = _write_temp_png()
+        path3 = _write_temp_png()
+
+        def blocking_ocr(*args, **kwargs):
+            block_event.wait(timeout=5)
+            return _fake_tesseract_data("processed", conf=90.0)
+
+        outcomes: dict[str, str] = {}
+
+        def run_task(name: str, path: str) -> None:
+            try:
+                svc._run_ocr_with_deadline(path, scan_id=name)
+                outcomes[name] = "ok"
+            except Exception as exc:  # noqa: S112
+                outcomes[name] = f"error: {exc}"
+
+        with patch("pytesseract.image_to_data", side_effect=blocking_ocr):
+            t1 = threading.Thread(target=run_task, args=("task1", path1))
+            t2 = threading.Thread(target=run_task, args=("task2", path2))
+            t1.start()
+            t2.start()
+
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if active_ocr_tasks() == 2:
+                    break
+                time.sleep(0.05)
+            assert active_ocr_tasks() == 2, active_ocr_tasks()
+
+            try:
+                svc._run_ocr_with_deadline(path3, scan_id="task3")
+                raise AssertionError(
+                    "Expected RateLimitedError for third task"
+                )
+            except RateLimitedError as exc:
+                assert "busy" in str(exc).lower(), str(exc)
+                assert exc.status_code == 429
+                outcomes["task3"] = "rejected"
+
+            block_event.set()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+        assert outcomes.get("task1") == "ok", outcomes
+        assert outcomes.get("task2") == "ok", outcomes
+        assert outcomes.get("task3") == "rejected", outcomes
+        assert active_ocr_tasks() == before, active_ocr_tasks()
+
+        path4 = _write_temp_png()
+        with patch(
+            "pytesseract.image_to_data",
+            return_value=_fake_tesseract_data("new scan ok", conf=90.0),
+        ):
+            result4 = svc._run_ocr_with_deadline(path4, scan_id="task4")
+        assert result4["raw_text"] == "new scan ok"
+        assert active_ocr_tasks() == before, active_ocr_tasks()
+    finally:
+        block_event.set()
+        _reset_semaphore()
