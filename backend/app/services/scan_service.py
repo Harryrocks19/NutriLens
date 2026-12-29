@@ -678,7 +678,7 @@ class ScanService:
             duration = time.monotonic() - t0
             logger.warning(
                 "OCR deadline EXCEEDED scan_id=%s duration_s=%.3f active_tasks=%d "
-                "(future still running; slot held until pipeline finishes)",
+                "(slot will be released when background future completes)",
                 scan_id, duration, active_ocr_tasks(),
             )
             raise OcrFailedError(
@@ -1051,9 +1051,20 @@ class ScanService:
         pil_image = self._downscale_for_ocr(pil_image)
         stage_timing["load_and_prepare_s"] = round(_time.monotonic() - t0, 3)
 
-        # Pipeline-level clock: _run_ocr_pipeline must always complete before
-        # the 90s outer deadline so its semaphore slot is always released.
+        # Pipeline-level clock: enforce _OCR_PIPELINE_TIME_LIMIT so the future
+        # always completes before the 90s outer deadline and its semaphore
+        # slot is always released.
         pipeline_t0 = _time.monotonic()
+
+        def _enforce_pipeline_deadline() -> None:
+            """Raise OcrFailedError if the pipeline time budget is exhausted."""
+            elapsed = _time.monotonic() - pipeline_t0
+            if elapsed >= _OCR_PIPELINE_TIME_LIMIT:
+                raise OcrFailedError(
+                    f"OCR pipeline time limit exceeded "
+                    f"({_OCR_PIPELINE_TIME_LIMIT:.0f}s). "
+                    "Please retry or upload a smaller/clearer photo."
+                )
 
         def _remaining_pipeline_budget_s() -> float:
             return _OCR_PIPELINE_TIME_LIMIT - (_time.monotonic() - pipeline_t0)
@@ -1074,6 +1085,12 @@ class ScanService:
             escalation_variants.append((variant, preprocess_image(pil_image, variant)))
         if ("deskew", preprocess_image(pil_image, "deskew")) not in escalation_variants:
             escalation_variants.append(("deskew", preprocess_image(pil_image, "deskew")))
+        # Add original (full-resolution) image as an escalation variant when it
+        # differs from the downscaled image. Real packaged-food photos often
+        # have small/dense text (nutrition tables, ingredients) that is lost
+        # when downscaled to _OCR_MAX_IMAGE_DIMENSION for the primary pass.
+        if original_image.size != pil_image.size:
+            escalation_variants.append(("original_full_res", original_image))
 
         # 2. Primary pass — single variant, single PSM, single Tesseract call.
         # Respect the pipeline time budget so the future completes before the
@@ -1101,6 +1118,7 @@ class ScanService:
                 "engine": best_result.engine,
             }
         stage_timing["primary_ocr_s"] = round(_time.monotonic() - t0, 3)
+        _enforce_pipeline_deadline()
 
         # 3. Escalate only when necessary (low confidence or missing nutrition keywords).
         # Only escalate if enough time remains for at least one more Tesseract
@@ -1112,7 +1130,7 @@ class ScanService:
             or self._nutrition_keyword_count(best_result.get("raw_text", ""))
             < _OCR_ESCALATE_MIN_KEYWORDS
         )
-        if needs_escalation and best_result is not None:
+        if needs_escalation:
             if _remaining_pipeline_budget_s() <= _TESSERACT_TIMEOUT_SECONDS + 2.0:
                 # Not enough time for another (potentially slow) Tesseract call.
                 # Return the primary result rather than risking the deadline.
@@ -1179,9 +1197,9 @@ class ScanService:
         # tables) that may be too small when the full image is downscaled.
         needs_slicing = (
             best_result is not None
-            and best_result.get("raw_text")
             and (
-                best_result["confidence"] < _OCR_ESCALATE_CONFIDENCE
+                not best_result.get("raw_text")
+                or best_result["confidence"] < _OCR_ESCALATE_CONFIDENCE
                 or self._nutrition_keyword_count(best_result.get("raw_text", ""))
                 < _OCR_ESCALATE_MIN_KEYWORDS
             )
@@ -1441,8 +1459,14 @@ class ScanService:
 
     @staticmethod
     def _pass_score(result: dict) -> float:
-        """Score a single OCR pass result (text + Tesseract confidence)."""
-        return ScanService._score_ocr_result(result["raw_text"], result["confidence"])
+        """Score a single OCR pass result (text + Tesseract confidence).
+
+        Safely handles empty/missing results (e.g. when best_result is None
+        because no pass has produced readable text yet).
+        """
+        if not result or not result.get("raw_text"):
+            return 0.0
+        return ScanService._score_ocr_result(result["raw_text"], result.get("confidence", 0.0))
 
     @staticmethod
     def _nutrition_keyword_count(text: str) -> int:

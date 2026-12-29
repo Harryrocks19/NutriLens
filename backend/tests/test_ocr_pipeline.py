@@ -42,15 +42,26 @@ def _reset_semaphore() -> None:
 
     Ensures test isolation regardless of slot state left by prior tests.
     Drains any permits held or leaked by background tasks from previous tests.
+    Loops until the value is stable at 0 for two consecutive checks, eliminating
+    the race where a background OCR future completes between the final drain
+    and the two release() calls (which would push _value to 3 instead of 2).
     """
     # Drain all currently available permits.
     while _ocr_slot_semaphore.acquire(blocking=False):
         pass
-    # Give leaked background threads from prior tests a moment to release
-    # permits, then drain those too.
-    time.sleep(0.3)
-    while _ocr_slot_semaphore.acquire(blocking=False):
-        pass
+    # Wait for any background done-callbacks from prior tests to fire, then
+    # drain any permits they released. Loop until stable at 0 for two checks.
+    stable = 0
+    for _ in range(30):  # up to ~3 seconds
+        while _ocr_slot_semaphore.acquire(blocking=False):
+            pass
+        if _ocr_slot_semaphore._value == 0:
+            stable += 1
+            if stable >= 2:
+                break
+        else:
+            stable = 0
+        time.sleep(0.1)
     # Restore to exactly 2.
     _ocr_slot_semaphore.release()
     _ocr_slot_semaphore.release()
