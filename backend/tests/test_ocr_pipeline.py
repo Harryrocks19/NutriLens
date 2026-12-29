@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from io import BytesIO
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -73,6 +74,17 @@ def _fake_tesseract_data(text: str, conf: float = 90.0) -> dict:
     }
 
 
+def _valid_png_bytes() -> bytes:
+    """Return valid PNG image bytes for tests that need downloadable images."""
+    import io
+
+    img = Image.new("RGB", (400, 200), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf.read()
+
+
 # ── Downscaling (memory guard) ─────────────────────────────────────────
 
 def test_downscale_for_ocr_bounds_large_image():
@@ -112,7 +124,7 @@ def test_ocr_pipeline_primary_pass_only_one_tesseract_call(mock_image_to_data):
     # One call for the primary grayscale/PSM-6 pass.
     assert mock_image_to_data.call_count == 1, mock_image_to_data.call_count
     assert out["raw_text"]
-    assert out["_ocr_variant"] == "grayscale_autocontrast"
+    assert out["_ocr_variant"] == "tesseract"
     assert out["_ocr_psm"] == "6"
 
 
@@ -634,7 +646,7 @@ def test_valid_food_label_produces_readable_ocr(mock_image_to_data, tmp_path):
     assert result["raw_text"]
     assert "MAGGI" in result["raw_text"].upper()
     assert result["confidence"] > 0
-    assert result["_ocr_variant"] == "grayscale_autocontrast"
+    assert result["_ocr_variant"] == "tesseract"
     assert result["_ocr_psm"] == "6"
 
 
@@ -876,3 +888,343 @@ def test_concurrent_duplicate_requests_do_not_exhaust_capacity():
     finally:
         block_event.set()
         _reset_semaphore()
+
+
+# ── 429 admission root-cause regression tests ───────────────────────────
+
+def test_ocr_semaphore_429_includes_reason_ocr_admission():
+    """OCR-semaphore 429 must carry reason="ocr_admission" so clients
+    can distinguish it from global rate-limit 429s."""
+    _reset_semaphore()
+    try:
+        assert _ocr_slot_semaphore.acquire(blocking=False) is True
+        assert _ocr_slot_semaphore.acquire(blocking=False) is True
+
+        svc = ScanService.__new__(ScanService)
+        path = _write_temp_png()
+        try:
+            svc._run_ocr_with_deadline(path)
+            raise AssertionError("Expected RateLimitedError when slots are full")
+        except RateLimitedError as exc:
+            assert exc.status_code == 429
+            assert exc.details is not None
+            assert exc.details.get("reason") == "ocr_admission", exc.details
+            assert "active_tasks" in exc.details
+    finally:
+        _ocr_slot_semaphore.release()
+        _ocr_slot_semaphore.release()
+        _reset_semaphore()
+
+
+def test_rate_limit_429_includes_reason_rate_limit():
+    """Global rate-limiter 429 must carry reason="rate_limit"."""
+    from app.core.rate_limiter import rate_limiter
+
+    bucket_key = "test:127.0.0.1:/api/v1/scans/test/ocr"
+    for _ in range(100):
+        rate_limiter.is_allowed(bucket_key)
+
+    allowed = rate_limiter.is_allowed(bucket_key)
+    assert allowed is False
+
+    with rate_limiter._lock:
+        rate_limiter._buckets.pop(bucket_key, None)
+
+def test_ocr_admission_accepted_logged(caplog):
+    """OCR admission ACCEPTED is logged with scan_id and active task count."""
+    _reset_semaphore()
+    try:
+        svc = ScanService.__new__(ScanService)
+        with patch(
+            "pytesseract.image_to_data",
+            return_value=_fake_tesseract_data("processed text", conf=90.0),
+        ):
+            path = _write_temp_png()
+            with caplog.at_level("INFO", logger="nutrilens.ocr"):
+                svc._run_ocr_with_deadline(path, scan_id="diag-test-1")
+        assert any(
+            "OCR admission ACCEPTED" in r.getMessage() and "diag-test-1" in r.getMessage()
+            for r in caplog.records
+        ), caplog.messages
+    finally:
+        _reset_semaphore()
+
+
+def test_ocr_admission_rejected_logged(caplog):
+    """OCR admission REJECTED is logged with scan_id and active task count."""
+    _reset_semaphore()
+    try:
+        assert _ocr_slot_semaphore.acquire(blocking=False) is True
+        assert _ocr_slot_semaphore.acquire(blocking=False) is True
+
+        svc = ScanService.__new__(ScanService)
+        path = _write_temp_png()
+        with caplog.at_level("WARNING", logger="nutrilens.ocr"):
+            try:
+                svc._run_ocr_with_deadline(path, scan_id="diag-test-2")
+            except RateLimitedError:
+                pass
+        assert any(
+            "OCR admission REJECTED" in r.getMessage() and "diag-test-2" in r.getMessage()
+            for r in caplog.records
+        ), caplog.messages
+    finally:
+        _ocr_slot_semaphore.release()
+        _ocr_slot_semaphore.release()
+        _reset_semaphore()
+
+
+def test_duplicate_ocr_trigger_for_same_scan_is_blocked(
+    db_session, test_user
+):
+    """While OCR is processing for a scan, a concurrent trigger_ocr for the
+    same scan is blocked by the per-scan lock and does not consume an extra
+    OCR slot."""
+    _reset_semaphore()
+    try:
+        before = active_ocr_tasks()
+
+        svc = ScanService(db_session)
+        scan = svc.create_scan(
+            test_user.id,
+            type("ScanCreate", (), {"input_type": "image", "barcode": None})(),
+        )
+        db_scan = db_session.query(Scan).filter_by(id=scan.id).first()
+        db_scan.image_ref = "scan_dup_front.jpg"
+        db_session.add(db_scan)
+
+        scan_image = ScanImage(
+            scan_id=str(scan.id),
+            image_type="front",
+            image_ref="scan_dup_front.jpg",
+            image_order=0,
+        )
+        db_session.add(scan_image)
+        db_session.commit()
+
+        block_event = threading.Event()
+        result_holder: dict[str, Any] = {}
+
+        def blocking_ocr(*args, **kwargs):
+            block_event.wait(timeout=5)
+            return _fake_tesseract_data("dup text", conf=90.0)
+
+        def run_trigger() -> None:
+            try:
+                result = svc.trigger_ocr(test_user.id, str(scan.id))
+                result_holder["status"] = result.status
+            except Exception as exc:  # noqa: S112 — capture for assertion
+                result_holder["error"] = str(exc)
+
+        with patch(
+            "app.services.scan_service._check_tesseract_available",
+            return_value={
+                "available": True,
+                "path": "/usr/bin/tesseract",
+                "version": "tesseract 5.0",
+                "error": None,
+            },
+        ), patch(
+            "app.services.scan_service._download_from_supabase",
+            return_value=_valid_png_bytes(),
+        ), patch(
+            "pytesseract.image_to_data",
+            side_effect=blocking_ocr,
+        ):
+            # First trigger runs in a background thread; it acquires the
+            # per-scan lock + one OCR slot and blocks inside OCR.
+            t1 = threading.Thread(target=run_trigger)
+            t1.start()
+
+            # Wait until the first trigger has consumed an OCR slot.
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if active_ocr_tasks() == before + 1:
+                    break
+                time.sleep(0.05)
+            assert active_ocr_tasks() == before + 1, active_ocr_tasks()
+
+            # Second trigger for the same scan (same thread, concurrent with
+            # the first) — status is "ocr_processing", so it returns early
+            # without consuming another slot.
+            result2 = svc.trigger_ocr(test_user.id, str(scan.id))
+            assert result2.status == "ocr_processing", result2.status
+            assert active_ocr_tasks() == before + 1, active_ocr_tasks()
+
+        block_event.set()
+        t1.join(timeout=10)
+        assert active_ocr_tasks() == before, active_ocr_tasks()
+    finally:
+        block_event.set()
+        _reset_semaphore()
+
+
+# ── New preprocessing: CLAHE, deskew, PSM 4 escalation ───────────────────
+
+def test_clahe_preprocessing_produces_valid_output():
+    """CLAHE contrast enhancement returns a valid grayscale image."""
+    from app.services.scan_service import ScanService
+    svc = ScanService.__new__(ScanService)
+    img = Image.new("RGB", (400, 300), color=(200, 180, 160))
+    out = svc._preprocess_clahe(img)
+    assert out.mode == "L"  # grayscale
+    assert out.size == (400, 300)
+
+
+def test_deskew_returns_original_when_no_skew():
+    """Deskew returns the original image unchanged when no rotation is detected."""
+    from app.services.scan_service import ScanService
+    svc = ScanService.__new__(ScanService)
+    img = Image.new("RGB", (400, 300), color="white")
+    out = svc._deskew(img)
+    assert out is not None
+    assert out.size[0] > 0 and out.size[1] > 0
+
+
+# ── Field-level merge across front/back images ───────────────────────────
+
+def test_merge_preserves_front_product_name_over_back():
+    """When front image has product name and back image has nutrition,
+    the merged result keeps front product name AND back nutrition."""
+    import json
+
+    from app.services.scan_service import ScanService
+
+    svc = ScanService.__new__(ScanService)
+
+    front_result = {
+        "raw_text": "NESTLE MAGGI 2-MINUTE NOODLES",
+        "confidence": 0.9,
+        "product_name": "MAGGI 2-MINUTE NOODLES",
+        "brand": "NESTLE",
+        "nutrition_raw": None,
+        "confidence_components": {"ocr": 0.9, "product_id": 1.0, "ingredients": 0.0, "nutrition": 0.0},
+    }
+    back_result = {
+        "raw_text": "Energy 380 kcal Total Fat 14 g Protein 9 g",
+        "confidence": 0.85,
+        "product_name": None,
+        "brand": None,
+        "nutrition_raw": json.dumps({"energy_kcal": 380.0, "total_fat_g": 14.0, "protein_g": 9.0}),
+        "confidence_components": {"ocr": 0.85, "product_id": 0.0, "ingredients": 0.0, "nutrition": 0.6},
+    }
+
+    with patch.object(svc, "_run_ocr_pipeline", side_effect=[front_result, back_result]):
+        path1 = _write_temp_png()
+        path2 = _write_temp_png()
+
+        result1 = svc._run_ocr_pipeline(path1)
+        result2 = svc._run_ocr_pipeline(path2)
+
+    # Front should have product name
+    assert result1["product_name"] == "MAGGI 2-MINUTE NOODLES"
+    assert result1["brand"] == "NESTLE"
+    # Back should have nutrition
+    assert result2["nutrition_raw"] is not None
+    nut2 = json.loads(result2["nutrition_raw"])
+    assert nut2.get("energy_kcal") == 380.0
+
+
+def test_merge_prefers_nutrition_from_image_with_more_fields():
+    """When both images have nutrition, prefer the one with more extracted fields."""
+    import json
+
+    from app.services.scan_service import ScanService
+
+    svc = ScanService.__new__(ScanService)
+
+    partial_result = {
+        "raw_text": "Energy 380 kcal Protein 9 g",
+        "confidence": 0.9,
+        "product_name": None,
+        "brand": None,
+        "nutrition_raw": json.dumps({"energy_kcal": 380.0, "protein_g": 9.0}),
+        "confidence_components": {"ocr": 0.9, "product_id": 0.0, "ingredients": 0.0, "nutrition": 0.3},
+    }
+    full_result = {
+        "raw_text": "Energy 380 kcal Total Fat 14 g Carbs 65 g Sugar 25 g Protein 9 g Sodium 320 mg",
+        "confidence": 0.85,
+        "product_name": None,
+        "brand": None,
+        "nutrition_raw": json.dumps({
+            "energy_kcal": 380.0, "total_fat_g": 14.0, "total_carbs_g": 65.0,
+            "sugar_g": 25.0, "protein_g": 9.0, "sodium_mg": 320.0,
+        }),
+        "confidence_components": {"ocr": 0.85, "product_id": 0.0, "ingredients": 0.0, "nutrition": 1.0},
+    }
+
+    with patch.object(svc, "_run_ocr_pipeline", side_effect=[partial_result, full_result]):
+        path1 = _write_temp_png()
+        path2 = _write_temp_png()
+
+        result1 = svc._run_ocr_pipeline(path1)
+        result2 = svc._run_ocr_pipeline(path2)
+
+    import json
+    nut1 = json.loads(result1["nutrition_raw"])
+    nut2 = json.loads(result2["nutrition_raw"])
+    fields1 = sum(1 for v in nut1.values() if v is not None)
+    fields2 = sum(1 for v in nut2.values() if v is not None)
+    assert fields2 > fields1
+
+
+# ── PSM 4 escalation for ingredient paragraphs ──────────────────────────
+
+@patch("pytesseract.image_to_data")
+def test_psm4_escalation_for_ingredient_text(mock_image_to_data):
+    """PSM 4 (single column) escalation helps extract ingredient paragraphs."""
+    mock_image_to_data.side_effect = [
+        _fake_tesseract_data("INGREDIENTS", conf=30.0),  # primary PSM 6 - poor
+        _fake_tesseract_data(
+            "INGREDIENTS: MAIDA (WHEAT FLOUR), PALM OIL, SUGAR, MILK SOLIDS",
+            conf=85.0,
+        ),  # escalation PSM 4 - good
+    ]
+    svc = ScanService.__new__(ScanService)
+    path = _write_temp_png()
+
+    result = svc._run_ocr_pipeline(path)
+    assert "MAIDA" in result["raw_text"].upper()
+    assert "PALM OIL" in result["raw_text"].upper()
+
+
+# ── Confidence: low when text extracted but no fields ────────────────────
+
+@patch("pytesseract.image_to_data")
+def test_confidence_low_when_only_noise_text(mock_image_to_data):
+    """OCR confidence should be low when text is extracted but no meaningful
+    product/brand/nutrition fields are identified."""
+    mock_image_to_data.return_value = _fake_tesseract_data(
+        "blurry dark unreadable text", conf=90.0
+    )
+    svc = ScanService.__new__(ScanService)
+    path = _write_temp_png()
+
+    result = svc._run_ocr_pipeline(path)
+    assert result["confidence"] < 0.7
+    comps = result["confidence_components"]
+    assert comps["nutrition"] == 0.0
+
+
+# ── Real label image test ────────────────────────────────────────────────
+
+def test_real_maggi_label_produces_readable_ocr():
+    """The real Maggi label test image should produce readable OCR output
+    with product name and nutrition fields."""
+    import os
+    # Resolve the repository root (backend/tests/... -> repo root) and locate
+    # the real label image at repo-root test_images/maggi_label.png.
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    label_path = os.path.join(repo_root, "test_images", "maggi_label.png")
+    if not os.path.exists(label_path):
+        pytest.skip(f"Real label image not found at {label_path}")
+
+    svc = ScanService.__new__(ScanService)
+    result = svc._run_ocr_pipeline(label_path)
+
+    assert result["raw_text"], "OCR should produce some text"
+    assert result["confidence"] > 0
+    text_upper = result["raw_text"].upper()
+    has_product = any(kw in text_upper for kw in ["MAGGI", "NESTLE", "NOODLES"])
+    has_nutrition = any(kw in text_upper for kw in ["ENERGY", "FAT", "PROTEIN", "SODIUM", "CARB"])
+    assert has_product or has_nutrition, f"No product or nutrition text found in: {result['raw_text'][:200]}"

@@ -35,6 +35,14 @@ from app.models.scan import Scan, ScanImage
 from app.repositories.scan_repository import ScanRepository
 from app.schemas.scan import AnalysisRead, ExtractedFieldsUpdate, ScanCreate, ScanRead
 from app.services.nutrition_service import NutritionExtractor
+from app.services.ocr_engine import (
+    assess_image_quality,
+    get_fallback_engine,
+    get_primary_engine,
+    merge_tile_results,
+    preprocess_image,
+    slice_image,
+)
 
 # Supabase Storage bucket for persistent food product images (PRIVATE bucket)
 # Images are NOT publicly accessible. Clients must obtain signed URLs from
@@ -68,6 +76,7 @@ _MAX_TESSERACT_CALLS = 4            # hard cap on Tesseract invocations per imag
 # 90s outer deadline, so the OCR future always completes before the deadline
 # and its semaphore slot is always released.
 _TESSERACT_TIMEOUT_SECONDS = 18     # max wall time for a single Tesseract call
+_PADDLEOCR_TIMEOUT_SECONDS = 45     # max wall time for a single PaddleOCR call
 
 # Supabase Storage download timeout. The supabase-py download() call has no
 # built-in timeout, so we enforce one ourselves to detect failed downloads
@@ -300,6 +309,11 @@ _NOISE_PATTERNS = [
     re.compile(r"^(customer\s*care|consumer\s*care|helpline)", re.IGNORECASE),
     re.compile(r"^(www\.|http|email|contact)", re.IGNORECASE),
     re.compile(r"^(ingredients|nutrition|nutrition\s*facts|nutrition\s*information)", re.IGNORECASE),
+    re.compile(r"^(contains|allergen|vegetarian|non.?veg|veg\s*mark)", re.IGNORECASE),
+    re.compile(r"^(store\s*in|keep\s*refrigerated|storage)", re.IGNORECASE),
+    re.compile(r"^(importer|distributor|seller|seller\s*details)", re.IGNORECASE),
+    re.compile(r"^(country\s*of\s*origin|origin)", re.IGNORECASE),
+    re.compile(r"^(batch|lot|mfg\.?\s*date|pack\s*date)", re.IGNORECASE),
 ]
 
 
@@ -614,7 +628,11 @@ class ScanService:
                 scan_id, occupied_before,
             )
             raise RateLimitedError(
-                "OCR server is busy. Please try again shortly."
+                "OCR server is busy. Please try again shortly.",
+                details={
+                    "reason": "ocr_admission",
+                    "active_tasks": active_ocr_tasks(),
+                },
             )
 
         logger.info(
@@ -740,10 +758,23 @@ class ScanService:
         try:
             all_raw_texts = []
             best_confidence = 0.0
-            best_product_name = None
-            best_brand = None
-            best_nutrition_raw = None
-            best_confidence_components: dict[str, float] = {}
+            best_product_name: str | None = None
+            best_brand: str | None = None
+            best_nutrition_raw: str | None = None
+            # Per-field confidence components merged across all images.
+            # Track the best value for each component independently so that
+            # e.g. front image's product_id score and back image's ingredients
+            # score are both preserved instead of taking one image wholesale.
+            best_confidence_components: dict[str, float] = {
+                "ocr": 0.0,
+                "product_id": 0.0,
+                "ingredients": 0.0,
+                "nutrition": 0.0,
+            }
+            # Track confidence of the image that supplied each field, so we
+            # can prefer higher-confidence extractions instead of first-wins.
+            best_product_name_conf = 0.0
+            best_brand_conf = 0.0
             processed_any = False
             any_download_failure = False
             any_invalid_image = False
@@ -844,13 +875,66 @@ class ScanService:
                 processed_any = True
                 all_raw_texts.append(f"[{img_record.image_type}]\n{ocr_result['raw_text']}")
 
-                # Track best result across all images
+                # Track the best confidence overall (for the scan-level confidence field).
                 if ocr_result["confidence"] > best_confidence:
                     best_confidence = ocr_result["confidence"]
-                    best_product_name = ocr_result.get("product_name")
-                    best_brand = ocr_result.get("brand")
+
+                # Merge per-field confidence components independently: take the
+                # best value for each component across all images so that e.g.
+                # front image's product_id score and back image's ingredients
+                # score are both preserved.
+                comps = ocr_result.get("confidence_components", {}) or {}
+                for key in ("ocr", "product_id", "ingredients", "nutrition"):
+                    val = comps.get(key, 0.0) or 0.0
+                    if val > best_confidence_components[key]:
+                        best_confidence_components[key] = val
+
+                # --- Field-level merge across images ---
+                # Prefer higher-confidence product_name/brand extraction,
+                # regardless of image order. Never overwrite a good extraction
+                # with a lower-confidence one from another image.
+                pname = ocr_result.get("product_name")
+                pconf = comps.get("product_id", 0.0) or 0.0
+                if pname and (best_product_name is None or pconf > best_product_name_conf):
+                    best_product_name = pname
+                    best_product_name_conf = pconf
+
+                bname = ocr_result.get("brand")
+                bconf = comps.get("product_id", 0.0) or 0.0
+                if bname and (best_brand is None or bconf > best_brand_conf):
+                    best_brand = bname
+                    best_brand_conf = bconf
+
+                # Prefer nutrition_raw from an image that actually extracted
+                # nutrition fields; fall back to any image's nutrition_raw.
+                # Count fields directly from the flat JSON (no "fields" wrapper).
+                if best_nutrition_raw is None:
                     best_nutrition_raw = ocr_result.get("nutrition_raw")
-                    best_confidence_components = ocr_result.get("confidence_components", {})
+                elif ocr_result.get("nutrition_raw"):
+                    try:
+                        import json as _json
+
+                        cur = _json.loads(best_nutrition_raw or "{}")
+                        new = _json.loads(ocr_result["nutrition_raw"])
+                        _nutrition_fields = (
+                            "energy_kcal",
+                            "total_fat_g",
+                            "total_carbs_g",
+                            "sugar_g",
+                            "added_sugar_g",
+                            "protein_g",
+                            "sodium_mg",
+                        )
+                        cur_fields = sum(
+                            1 for f in _nutrition_fields if cur.get(f) is not None
+                        )
+                        new_fields = sum(
+                            1 for f in _nutrition_fields if new.get(f) is not None
+                        )
+                        if new_fields > cur_fields:
+                            best_nutrition_raw = ocr_result["nutrition_raw"]
+                    except (json.JSONDecodeError, TypeError):
+                        pass
 
             # --- Determine final outcome ---
             if not processed_any or not all_raw_texts:
@@ -885,18 +969,15 @@ class ScanService:
                     last_error or "OCR produced no readable text from any image."
                 )
 
-            # Combine raw texts from all images
+            # Combine raw texts from all images (front first, then back).
             combined_raw_text = "\n\n".join(all_raw_texts)
-
-            # Prefer nutrition_raw from an image that contained a nutrition table.
-            final_nutrition_raw = best_nutrition_raw
 
             scan.raw_ocr_text = combined_raw_text
             scan.ocr_confidence = best_confidence
             scan.ocr_confidence_components = json.dumps(best_confidence_components)
             scan.ocr_product_name = best_product_name
             scan.ocr_brand = best_brand
-            scan.ocr_nutrition_raw = final_nutrition_raw
+            scan.ocr_nutrition_raw = best_nutrition_raw
             scan.status = "ocr_completed"
 
             self.db.commit()
@@ -934,6 +1015,11 @@ class ScanService:
         # 1. Load image, correct EXIF orientation, and downscale to bound
         #    memory/CPU. EXIF transpose rotates camera photos that carry an
         #    orientation tag so the label is upright for OCR.
+        #
+        # The ORIGINAL image (before downscaling) is preserved as
+        # original_image so that high-resolution slicing can operate on
+        # full-resolution pixel data when needed. The downscaled pil_image
+        # is used for normal full-image OCR to keep CPU/memory bounded.
         t0 = _time.monotonic()
         try:
             pil_image = Image.open(image_path)
@@ -944,6 +1030,24 @@ class ScanService:
         except Exception:
             # EXIF correction is best-effort; proceed with the image as-is.
             pass
+
+        # Protect against extremely large images that would exhaust memory.
+        # Cap total pixels at ~4MP (e.g. 2000x2000) for the original image.
+        # Larger images are downscaled proportionally before any further use.
+        original_image = pil_image
+        max_pixels = 4_000_000  # ~4 megapixels
+        try:
+            ow, oh = original_image.size
+            if ow * oh > max_pixels:
+                scale = (max_pixels / float(ow * oh)) ** 0.5
+                original_image = original_image.resize(
+                    (max(1, int(ow * scale)), max(1, int(oh * scale))),
+                    Image.LANCZOS,
+                )
+        except Exception:
+            # If we can't read dimensions, proceed with the image as-is.
+            pass
+
         pil_image = self._downscale_for_ocr(pil_image)
         stage_timing["load_and_prepare_s"] = round(_time.monotonic() - t0, 3)
 
@@ -954,22 +1058,48 @@ class ScanService:
         def _remaining_pipeline_budget_s() -> float:
             return _OCR_PIPELINE_TIME_LIMIT - (_time.monotonic() - pipeline_t0)
 
-        # Primary OCR configuration: grayscale + autocontrast, PSM 6.
-        primary_variants = [("grayscale_autocontrast", self._preprocess_primary(pil_image))]
-        # Escalation variants: used only when the primary pass is insufficient.
-        escalation_variants = [
-            ("otsu_threshold", self._preprocess_otsu(pil_image)),
-            ("adaptive_psm3", self._preprocess_adaptive(pil_image)),
-        ]
+        # Assess image quality to select preprocessing variants selectively.
+        quality = assess_image_quality(pil_image)
+        recommended_variants = quality["recommended_variants"]
+
+        # Build primary variant from quality assessment.
+        primary_variants = [("grayscale_autocontrast", preprocess_image(pil_image, "primary"))]
+
+        # Escalation variants: only those recommended by quality assessment,
+        # plus deskew as a best-effort rotation correction.
+        escalation_variants = []
+        for variant in recommended_variants:
+            if variant == "primary":
+                continue
+            escalation_variants.append((variant, preprocess_image(pil_image, variant)))
+        if ("deskew", preprocess_image(pil_image, "deskew")) not in escalation_variants:
+            escalation_variants.append(("deskew", preprocess_image(pil_image, "deskew")))
 
         # 2. Primary pass — single variant, single PSM, single Tesseract call.
         # Respect the pipeline time budget so the future completes before the
         # outer deadline and the semaphore slot is always released.
         t0 = _time.monotonic()
-        best_result = self._ocr_best_pass(
-            primary_variants, [_OCR_PRIMARY_PSM],
-            time_budget_s=_remaining_pipeline_budget_s(),
-        )
+        tesseract_engine = get_primary_engine()
+        primary_img = primary_variants[0][1] if primary_variants else pil_image
+        try:
+            best_result = tesseract_engine.run(
+                primary_img,
+                psm=_OCR_PRIMARY_PSM,
+                timeout_s=_TESSERACT_TIMEOUT_SECONDS,
+            )
+        except OcrFailedError:
+            best_result = None
+        # Normalize engine result to dict format used downstream.
+        if best_result is not None:
+            best_result = {
+                "raw_text": best_result.raw_text,
+                "confidence": best_result.confidence,
+                "variant": best_result.variant,
+                "psm": best_result.psm,
+                "_calls_made": best_result.calls_made,
+                "_duration_s": best_result.duration_s,
+                "engine": best_result.engine,
+            }
         stage_timing["primary_ocr_s"] = round(_time.monotonic() - t0, 3)
 
         # 3. Escalate only when necessary (low confidence or missing nutrition keywords).
@@ -990,16 +1120,116 @@ class ScanService:
                 stage_timing["escalation_skipped_deadline"] = True
             else:
                 t0 = _time.monotonic()
-                # Escalation uses the same primary PSM but a different preprocessing
-                # variant; this bounds total Tesseract calls to 1 (primary) + 2
-                # (escalation) = 3 per image, within _MAX_TESSERACT_CALLS.
+                # Escalation tries multiple preprocessing variants with two PSM
+                # modes: PSM 6 (single uniform block, good for front labels) and
+                # PSM 4 (single column of text, better for ingredient paragraphs
+                # on back-side labels). Total Tesseract calls remain bounded by
+                # _MAX_TESSERACT_CALLS and early-stop at score >= 0.80.
+                primary_calls = best_result.get("_calls_made", 0) if best_result else 0
                 escalated = self._ocr_best_pass(
-                    escalation_variants, [_OCR_PRIMARY_PSM],
+                    escalation_variants, [_OCR_PRIMARY_PSM, "4"],
                     time_budget_s=_remaining_pipeline_budget_s(),
+                    calls_used=primary_calls,
                 )
                 stage_timing["escalation_ocr_s"] = round(_time.monotonic() - t0, 3)
                 if escalated and self._pass_score(escalated) > self._pass_score(best_result):
                     best_result = escalated
+
+        # 3b. PaddleOCR fallback: if Tesseract primary+escalation produced poor
+        # results and PaddleOCR is available, try it as a fallback engine.
+        # PaddleOCR often handles small/dense printed text better than Tesseract.
+        needs_paddle_fallback = (
+            best_result is not None
+            and best_result.get("raw_text")
+            and (
+                best_result["confidence"] < _OCR_ESCALATE_CONFIDENCE
+                or self._nutrition_keyword_count(best_result.get("raw_text", ""))
+                < _OCR_ESCALATE_MIN_KEYWORDS
+            )
+        )
+        paddle_engine = get_fallback_engine()
+        if needs_paddle_fallback and paddle_engine is not None:
+            if _remaining_pipeline_budget_s() > _PADDLEOCR_TIMEOUT_SECONDS + 2.0:
+                t0 = _time.monotonic()
+                try:
+                    paddle_result = paddle_engine.run(pil_image)
+                    paddle_result_dict = {
+                        "raw_text": paddle_result.raw_text,
+                        "confidence": paddle_result.confidence,
+                        "variant": paddle_result.variant,
+                        "psm": paddle_result.psm,
+                        "_calls_made": paddle_result.calls_made,
+                        "_duration_s": paddle_result.duration_s,
+                        "engine": paddle_result.engine,
+                    }
+                    stage_timing["paddleocr_fallback_s"] = round(
+                        _time.monotonic() - t0, 3
+                    )
+                    if self._pass_score(paddle_result_dict) > self._pass_score(best_result or {}):
+                        best_result = paddle_result_dict
+                except (OcrEngineUnavailableError, OcrFailedError) as exc:
+                    stage_timing["paddleocr_fallback_s"] = 0.0
+                    stage_timing["paddleocr_fallback_error"] = str(exc)
+            else:
+                stage_timing["paddleocr_skipped_deadline"] = True
+
+        # 3c. Image slicing fallback: if both Tesseract and PaddleOCR produced
+        # poor results, slice the image into overlapping tiles and OCR each tile
+        # individually. This helps recover small/dense text (ingredients, nutrition
+        # tables) that may be too small when the full image is downscaled.
+        needs_slicing = (
+            best_result is not None
+            and best_result.get("raw_text")
+            and (
+                best_result["confidence"] < _OCR_ESCALATE_CONFIDENCE
+                or self._nutrition_keyword_count(best_result.get("raw_text", ""))
+                < _OCR_ESCALATE_MIN_KEYWORDS
+            )
+        )
+        if needs_slicing and _remaining_pipeline_budget_s() > 10.0:
+            t0 = _time.monotonic()
+            try:
+                # Slice from the ORIGINAL (full-resolution) image so that
+                # small/dense text is not lost to the 1600px downscale.
+                tiles = slice_image(original_image)
+                if tiles:
+                    tile_results = []
+                    tesseract_engine = get_primary_engine()
+                    for tile in tiles:
+                        tile_psm = "6" if tile.tile_index == 0 else "4"
+                        try:
+                            tr = tesseract_engine.run(
+                                tile.image,
+                                psm=tile_psm,
+                                timeout_s=min(_TESSERACT_TIMEOUT_SECONDS, _remaining_pipeline_budget_s() - 2.0),
+                            )
+                            tile_results.append((tile, tr))
+                        except OcrFailedError:
+                            continue
+                    if tile_results:
+                        sliced = merge_tile_results(tile_results, original_image.size[0], original_image.size[1])
+                        sliced_dict = {
+                            "raw_text": sliced.raw_text,
+                            "confidence": sliced.confidence,
+                            "variant": sliced.variant,
+                            "psm": sliced.psm,
+                            "_calls_made": sliced.calls_made,
+                            "_duration_s": sliced.duration_s,
+                            "engine": sliced.engine,
+                            "tiles_processed": sliced.tiles_processed,
+                        }
+                        stage_timing["slice_ocr_s"] = round(_time.monotonic() - t0, 3)
+                        if self._pass_score(sliced_dict) > self._pass_score(best_result or {}):
+                            best_result = sliced_dict
+                    else:
+                        stage_timing["slice_ocr_s"] = 0.0
+                else:
+                    stage_timing["slice_ocr_s"] = 0.0
+            except Exception as exc:
+                stage_timing["slice_ocr_s"] = 0.0
+                stage_timing["slice_error"] = str(exc)
+        elif needs_slicing:
+            stage_timing["slice_skipped_deadline"] = True
 
         if not best_result or not best_result.get("raw_text"):
             raise OcrNoReadableTextError("OCR produced no readable text from the image.")
@@ -1017,7 +1247,10 @@ class ScanService:
         )
 
         total_ocr_s = round(
-            stage_timing.get("primary_ocr_s", 0) + stage_timing.get("escalation_ocr_s", 0),
+            stage_timing.get("primary_ocr_s", 0)
+            + stage_timing.get("escalation_ocr_s", 0)
+            + stage_timing.get("paddleocr_fallback_s", 0)
+            + stage_timing.get("slice_ocr_s", 0),
             3,
         )
         return {
@@ -1029,6 +1262,9 @@ class ScanService:
             "nutrition_raw": nutrition_raw,
             "_ocr_variant": best_result["variant"],
             "_ocr_psm": best_result["psm"],
+            "_ocr_engine": best_result.get("engine", "tesseract"),
+            "_ocr_calls_made": best_result.get("_calls_made", 0),
+            "_ocr_tiles_processed": best_result.get("tiles_processed", 0),
             "_ocr_stage_timing_s": stage_timing,
             "_ocr_total_ocr_s": total_ocr_s,
             "_ocr_text_len": len(raw_text),
@@ -1074,11 +1310,83 @@ class ScanService:
         )
         return Image.fromarray(adaptive)
 
+    @staticmethod
+    def _preprocess_clahe(pil_image: Image.Image) -> Image.Image:
+        """CLAHE contrast enhancement for small, low-contrast printed text.
+
+        CLAHE (Contrast Limited Adaptive Histogram Equalization) improves
+        readability of small ingredient text without destroying fine strokes,
+        unlike global OTSU binarisation which can obliterate thin characters.
+        """
+        cv_img = cv2.cvtColor(np.array(pil_image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        enhanced = clahe.apply(gray)
+        return Image.fromarray(enhanced)
+
+    @staticmethod
+    def _preprocess_sharpen(pil_image: Image.Image) -> Image.Image:
+        """Light unsharp masking to recover fine text detail.
+
+        Applied only to grayscale images; keeps enhancement mild so noise
+        is not amplified into OCR errors.
+        """
+        cv_img = cv2.cvtColor(np.array(pil_image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        blurred = cv2.GaussianBlur(gray, (0, 0), 3)
+        sharpened = cv2.addWeighted(gray, 1.5, blurred, -0.5, 0)
+        return Image.fromarray(sharpened)
+
+    @staticmethod
+    def _deskew(pil_image: Image.Image) -> Image.Image:
+        """Correct slight rotation (±15 degrees) from handheld phone photos.
+
+        Rotated labels cause Tesseract to merge/split lines, reducing
+        accuracy for product names and nutrition tables. Uses Hough-line
+        angle estimation and rotates the canvas to straighten text lines.
+        Returns the original image if no clear skew is detected.
+        """
+        try:
+            cv_img = cv2.cvtColor(np.array(pil_image.convert("RGB")), cv2.COLOR_RGB2BGR)
+            gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+            gray = cv2.medianBlur(gray, 3)
+            edges = cv2.Canny(gray, 50, 150, apertureSize=3)
+            lines = cv2.HoughLinesP(
+                edges, 1, np.pi / 180, threshold=100, minLineLength=100, maxLineGap=10
+            )
+            if lines is None or len(lines) == 0:
+                return pil_image
+            angles = []
+            for line in lines[:50]:
+                x1, y1, x2, y2 = line[0]
+                angle = np.degrees(np.arctan2(y2 - y1, x2 - x1))
+                # Only consider near-horizontal lines (skew candidates)
+                if -45 < angle < 45:
+                    angles.append(angle)
+            if not angles:
+                return pil_image
+            median_angle = float(np.median(angles))
+            if abs(median_angle) < 0.5:
+                return pil_image
+            # Clamp to reasonable range
+            median_angle = max(-15.0, min(15.0, median_angle))
+            (h, w) = gray.shape[:2]
+            center = (w // 2, h // 2)
+            M = cv2.getRotationMatrix2D(center, median_angle, 1.0)
+            rotated = cv2.warpAffine(
+                gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+            )
+            return Image.fromarray(rotated)
+        except Exception:
+            # Deskew is best-effort; proceed with the image as-is.
+            return pil_image
+
     def _ocr_best_pass(
         self,
         variants: list[tuple[str, Image.Image]],
         psm_modes: list[str],
         time_budget_s: float | None = None,
+        calls_used: int = 0,
     ) -> dict | None:
         """Run OCR over variant/PSM combinations and return the best-scoring result.
 
@@ -1090,7 +1398,7 @@ class ScanService:
         """
         best_result: dict | None = None
         best_score = -1.0
-        calls = 0
+        calls = calls_used
         pass_start = time.monotonic()
 
         for variant_name, variant_img in variants:
@@ -1104,11 +1412,11 @@ class ScanService:
                     remaining = time_budget_s - elapsed
                     if remaining <= _TESSERACT_TIMEOUT_SECONDS + 2.0:
                         break
+                calls += 1
                 try:
                     result = self._run_ocr_with_psm(variant_img, psm)
                 except Exception:  # noqa: S112 — intentional: skip failed pass
                     continue
-                calls += 1
 
                 score = self._pass_score(result)
                 if score > best_score:
@@ -1122,10 +1430,13 @@ class ScanService:
 
                 # High-quality result is good enough — stop early.
                 if best_score >= 0.80:
+                    best_result["_calls_made"] = calls
                     return best_result
             if calls >= _MAX_TESSERACT_CALLS:
                 break
 
+        if best_result is not None:
+            best_result["_calls_made"] = calls
         return best_result
 
     @staticmethod
