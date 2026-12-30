@@ -92,6 +92,13 @@ _OCR_LANGUAGE = "eng"
 # for the executor handoff and the done-callback release.
 _OCR_PIPELINE_TIME_LIMIT = 82.0
 
+# Time reserved after escalation so image slicing (ingredient/nutrition panels)
+# still has budget to run. Slicing requires > 10s (see line ~1212) and each
+# tile OCR call gets min(18s, remaining - 2s). Without this reserve, full-
+# resolution escalation can consume the entire pipeline budget, leaving no
+# time for slicing and risking a 90s outer deadline breach.
+_SLICE_TIME_RESERVE_S = 12.0
+
 # Bounded executor for CPU-bound OCR work (avoids thread explosion on Render).
 _ocr_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nutrilens-ocr")
 
@@ -1151,7 +1158,11 @@ class ScanService:
                 primary_calls = best_result.get("_calls_made", 0) if best_result else 0
                 escalated = self._ocr_best_pass(
                     escalation_variants, [_OCR_PRIMARY_PSM, "4"],
-                    time_budget_s=_remaining_pipeline_budget_s(),
+                    # Reserve time for slicing so escalation cannot consume the
+                    # entire pipeline budget. Slicing needs > 10s to run and is
+                    # the only path that recovers small/dense text from
+                    # ingredient and nutrition panels on full-resolution tiles.
+                    time_budget_s=max(0.0, _remaining_pipeline_budget_s() - _SLICE_TIME_RESERVE_S),
                     calls_used=primary_calls,
                 )
                 stage_timing["escalation_ocr_s"] = round(_time.monotonic() - t0, 3)

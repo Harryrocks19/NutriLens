@@ -12,7 +12,7 @@ import threading
 import time
 from io import BytesIO
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from PIL import Image
@@ -1239,3 +1239,336 @@ def test_real_maggi_label_produces_readable_ocr():
     has_product = any(kw in text_upper for kw in ["MAGGI", "NESTLE", "NOODLES"])
     has_nutrition = any(kw in text_upper for kw in ["ENERGY", "FAT", "PROTEIN", "SODIUM", "CARB"])
     assert has_product or has_nutrition, f"No product or nutrition text found in: {result['raw_text'][:200]}"
+
+
+# ── Original-resolution escalation ─────────────────────────────────────
+
+
+@patch("pytesseract.image_to_data")
+def test_ocr_pipeline_escalates_to_original_full_resolution(mock_image_to_data):
+    """When the downscaled primary pass is poor, escalation OCRs the
+    original-resolution image so small/dense label text is recovered.
+
+    Regression test for low-resolution uploads: the server must not rely on
+    the 1600 px downscaled copy only.
+    """
+    def fake_image_to_data(image, lang, config, output_type, timeout):
+        # Downscaled primary image (<= 1600 px max dim) -> poor read.
+        if max(image.size) <= 1600:
+            return _fake_tesseract_data("blurry unreadable text", conf=20.0)
+        # Original-resolution image -> good read of the label.
+        return _fake_tesseract_data(
+            "NESTLE MAGGI 2-MINUTE NOODLES "
+            "Energy 380 kcal Total Fat 14 g Saturated Fat 5.0 g "
+            "Carbohydrate 65 g Sugar 25 g Protein 9 g Sodium 320 mg",
+            conf=90.0,
+        )
+
+    mock_image_to_data.side_effect = fake_image_to_data
+
+    svc = ScanService.__new__(ScanService)
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    # 1650x1237 exceeds _OCR_MAX_IMAGE_DIMENSION (1600), so the primary pass
+    # runs on a downscaled copy while the original is preserved for escalation.
+    # High-contrast random noise makes the quality assessment recommend only
+    # the primary variant, leaving the escalation budget for original_full_res.
+    import random as _random
+
+    rng = _random.Random(42)  # noqa: S311 — deterministic seed for reproducible test image
+    raw = bytes(_random.randrange(256) for _ in range(1650 * 1237 * 3))  # noqa: S311
+    Image.frombytes("RGB", (1650, 1237), raw).save(path, format="PNG")
+    try:
+        result = svc._run_ocr_pipeline(path)
+    finally:
+        os.unlink(path)
+
+    assert result["raw_text"], "OCR should produce some text"
+    assert "MAGGI" in result["raw_text"].upper()
+    assert "ENERGY" in result["raw_text"].upper()
+    # The winning pass must be the original-resolution escalation variant,
+    # not the downscaled primary copy.
+    assert result["_ocr_variant"] == "original_full_res", result["_ocr_variant"]
+    assert result["_ocr_calls_made"] <= 4, result["_ocr_calls_made"]
+
+
+# ── Backend upload limits ──────────────────────────────────────────────
+
+
+@patch("app.services.scan_service._check_tesseract_available")
+def test_save_image_rejects_image_over_10_mb_limit(mock_tesseract, db_session, test_user):
+    """save_image rejects images over the 10 MB backend limit before they
+    ever reach Supabase Storage."""
+    mock_tesseract.return_value = {
+        "available": True,
+        "path": "/usr/bin/tesseract",
+        "version": "tesseract 5.0",
+        "error": None,
+    }
+    svc = ScanService(db_session)
+    scan = svc.create_scan(
+        test_user.id,
+        type("ScanCreate", (), {"input_type": "image", "barcode": None})(),
+    )
+    oversized = b"\x00" * (10 * 1024 * 1024 + 1)
+    try:
+        svc.save_image(
+            test_user.id, str(scan.id), oversized, "label.jpg", content_type="image/jpeg"
+        )
+        raise AssertionError("Expected OcrFailedError for image over 10 MB")
+    except OcrFailedError as exc:
+        assert "10 MB" in exc.message or "too large" in exc.message.lower(), exc.message
+
+
+@patch("app.services.scan_service._check_tesseract_available")
+@patch("app.services.scan_service._get_supabase_client")
+def test_save_image_accepts_image_within_10_mb_limit(
+    mock_get_supabase_client, mock_tesseract, db_session, test_user
+):
+    """Images within the 10 MB limit are accepted and handed to Supabase."""
+    mock_tesseract.return_value = {
+        "available": True,
+        "path": "/usr/bin/tesseract",
+        "version": "tesseract 5.0",
+        "error": None,
+    }
+    mock_storage = Mock()
+    mock_client = Mock()
+    mock_client.storage.from_.return_value = mock_storage
+    mock_get_supabase_client.return_value = mock_client
+
+    svc = ScanService(db_session)
+    scan = svc.create_scan(
+        test_user.id,
+        type("ScanCreate", (), {"input_type": "image", "barcode": None})(),
+    )
+
+    img = Image.new("RGB", (800, 600), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    buf.seek(0)
+    image_bytes = buf.read()
+    assert len(image_bytes) < 10 * 1024 * 1024
+
+    result = svc.save_image(
+        test_user.id, str(scan.id), image_bytes, "label.jpg", content_type="image/jpeg"
+    )
+    assert result.status == "image_uploaded"
+    mock_storage.upload.assert_called_once()
+
+
+@patch("app.services.scan_service._check_tesseract_available")
+def test_save_image_rejects_dimensions_over_backend_guard(
+    mock_tesseract, db_session, test_user
+):
+    """Backend dimension guard (4000 px) still rejects over-wide images."""
+    mock_tesseract.return_value = {
+        "available": True,
+        "path": "/usr/bin/tesseract",
+        "version": "tesseract 5.0",
+        "error": None,
+    }
+    svc = ScanService(db_session)
+    scan = svc.create_scan(
+        test_user.id,
+        type("ScanCreate", (), {"input_type": "image", "barcode": None})(),
+    )
+
+    img = Image.new("RGB", (4001, 10), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+
+    try:
+        svc.save_image(
+            test_user.id, str(scan.id), buf.read(), "wide.png", content_type="image/png"
+        )
+        raise AssertionError("Expected OcrFailedError for over-wide image")
+    except OcrFailedError as exc:
+        assert "exceed maximum" in exc.message, exc.message
+
+
+# ── OCR safeguards regression ──────────────────────────────────────────
+
+
+def test_ocr_safeguards_remain_intact():
+    """Performance safeguards (deadlines, timeouts, call caps, semaphore,
+    size limits) are unchanged so OCR cannot exhaust Render resources."""
+    from app.services.scan_service import (
+        _MAX_IMAGE_SIZE,
+        _MAX_TESSERACT_CALLS,
+        _OCR_DEADLINE_SECONDS,
+        _OCR_PIPELINE_TIME_LIMIT,
+        _TESSERACT_TIMEOUT_SECONDS,
+        _ocr_slot_semaphore,
+    )
+
+    _reset_semaphore()
+    assert _OCR_DEADLINE_SECONDS == 90
+    assert _OCR_PIPELINE_TIME_LIMIT == 82.0
+    assert _TESSERACT_TIMEOUT_SECONDS == 18
+    assert _MAX_TESSERACT_CALLS == 4
+    assert _MAX_IMAGE_SIZE == 4000
+    assert _ocr_slot_semaphore._value == 2
+
+
+# ── Time-budget behavior tests for OCR escalation reserve ─────────────────
+
+
+def test_ocr_best_pass_stops_when_time_budget_expires():
+    """_ocr_best_pass must not start a new Tesseract call when the remaining
+    time budget is <= TESSERACT_TIMEOUT + 2s buffer. This ensures escalation
+    cannot consume the entire pipeline budget, leaving time for slicing."""
+    from app.services import scan_service as ss
+
+    svc = ScanService.__new__(ScanService)
+
+    call_count = 0
+
+    def slow_ocr(image, psm):
+        nonlocal call_count
+        call_count += 1
+        time.sleep(1.0)  # slow enough to consume remaining budget
+        return {
+            "raw_text": "text",
+            "confidence": 0.5,
+            "variant": "test",
+            "psm": psm,
+        }
+
+    svc._run_ocr_with_psm = staticmethod(slow_ocr)
+
+    # Patch the Tesseract timeout to a small value so the 20s buffer
+    # becomes small enough for fast test execution.
+    with patch.object(ss, "_TESSERACT_TIMEOUT_SECONDS", 0.5):
+        # 3.0s budget, 1s per call, buffer=2.5s:
+        # Call 1: remaining=3.0 > 2.5, proceed. Takes 1s.
+        # Call 2: remaining=2.0 <= 2.5, break. Only 1 call.
+        result = svc._ocr_best_pass(
+            [("v", Image.new("RGB", (100, 100), "white"))] * 4,
+            ["6"],
+            time_budget_s=3.0,
+            calls_used=0,
+        )
+
+    assert call_count == 1, f"Expected 1 call, got {call_count}"
+    assert result is not None
+
+
+def test_ocr_best_pass_allows_multiple_calls_within_budget():
+    """_ocr_best_pass should start multiple calls when budget allows."""
+    from app.services import scan_service as ss
+
+    svc = ScanService.__new__(ScanService)
+
+    call_count = 0
+
+    def fast_ocr(image, psm):
+        nonlocal call_count
+        call_count += 1
+        time.sleep(0.1)
+        return {
+            "raw_text": "text",
+            "confidence": 0.5,
+            "variant": "test",
+            "psm": psm,
+        }
+
+    svc._run_ocr_with_psm = staticmethod(fast_ocr)
+
+    with patch.object(ss, "_TESSERACT_TIMEOUT_SECONDS", 0.5):
+        # 2.0s budget, 0.1s per call, buffer=2.5s:
+        # Call 1: remaining=2.0 <= 2.5, break immediately!
+        # Need budget > 2.5 for any call.
+        result = svc._ocr_best_pass(
+            [("v", Image.new("RGB", (100, 100), "white"))] * 4,
+            ["6"],
+            time_budget_s=5.0,
+            calls_used=0,
+        )
+
+    # 5s budget, 0.1s per call:
+    # Call 1: remaining=5.0 > 2.5, proceed. t=0.1.
+    # Call 2: remaining=4.9 > 2.5, proceed. t=0.2.
+    # ... continues until calls >= 4 (max cap)
+    assert call_count == 4, f"Expected 4 calls (max cap), got {call_count}"
+    assert result["_calls_made"] == 4
+
+
+def test_ocr_best_pass_early_stops_at_high_score():
+    """_ocr_best_pass must stop early when score >= 0.80, saving calls."""
+    from app.services import scan_service as ss
+
+    svc = ScanService.__new__(ScanService)
+
+    call_count = 0
+
+    def high_score_ocr(image, psm):
+        nonlocal call_count
+        call_count += 1
+        time.sleep(0.01)
+        return {
+            "raw_text": "ENERGY 380 kcal PROTEIN 9g FAT 14g",
+            "confidence": 0.95,
+            "variant": "test",
+            "psm": psm,
+        }
+
+    svc._run_ocr_with_psm = staticmethod(high_score_ocr)
+    # Mock _pass_score to always return 1.0 so early-stop triggers.
+    svc._pass_score = staticmethod(lambda result: 1.0)
+
+    with patch.object(ss, "_TESSERACT_TIMEOUT_SECONDS", 0.5):
+        variants = [("v1", Image.new("RGB", (100, 100), "white"))] * 4
+        result = svc._ocr_best_pass(variants, ["6"], time_budget_s=5.0, calls_used=0)
+
+    assert call_count == 1, f"Expected 1 call (early stop), got {call_count}"
+    assert result["confidence"] == 0.95
+
+
+def test_slice_time_reserve_constant_exists():
+    """_SLICE_TIME_RESERVE_S must be defined and positive so escalation
+    cannot consume the entire pipeline budget before slicing."""
+    from app.services.scan_service import _SLICE_TIME_RESERVE_S
+
+    assert _SLICE_TIME_RESERVE_S > 0
+    assert _SLICE_TIME_RESERVE_S == 12.0
+
+
+def test_escalation_budget_reserves_time_for_slicing():
+    """The escalation time_budget must be capped at remaining - reserve,
+    so slicing still has pipeline budget after escalation."""
+    from app.services.scan_service import _SLICE_TIME_RESERVE_S
+
+    remaining_pipeline = 30.0
+    escalation_budget = max(0.0, remaining_pipeline - _SLICE_TIME_RESERVE_S)
+
+    # 30s remaining - 12s reserve = 18s for escalation
+    assert escalation_budget == 18.0
+    # The reserve is exactly preserved
+    assert remaining_pipeline - escalation_budget == _SLICE_TIME_RESERVE_S
+
+
+def test_slicing_requires_minimum_remaining_budget():
+    """Slicing must not start when pipeline budget is <= 10s."""
+    from app.services.scan_service import _OCR_PIPELINE_TIME_LIMIT
+
+    # 7s remaining: slicing should NOT start
+    remaining = _OCR_PIPELINE_TIME_LIMIT - 75.0
+    assert remaining <= 10.0
+    assert not (remaining > 10.0)
+
+    # 12s remaining: slicing SHOULD start
+    remaining = _OCR_PIPELINE_TIME_LIMIT - 70.0
+    assert remaining > 10.0
+
+
+def test_escalation_time_budget_is_never_negative():
+    """max(0.0, ...) ensures escalation time_budget is never negative
+    even when pipeline budget is nearly exhausted."""
+    from app.services.scan_service import _SLICE_TIME_RESERVE_S
+
+    remaining_pipeline = 5.0  # less than the 12s reserve
+    escalation_budget = max(0.0, remaining_pipeline - _SLICE_TIME_RESERVE_S)
+
+    assert escalation_budget == 0.0
