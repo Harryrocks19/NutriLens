@@ -1076,21 +1076,26 @@ class ScanService:
         # Build primary variant from quality assessment.
         primary_variants = [("grayscale_autocontrast", preprocess_image(pil_image, "primary"))]
 
-        # Escalation variants: only those recommended by quality assessment,
-        # plus deskew as a best-effort rotation correction.
+        # Escalation variants: original full-resolution FIRST. Full resolution
+        # is essential for recovering small/dense text (ingredients, nutrition
+        # tables) that is lost when downscaled to 1600px for the primary pass.
+        # Preprocessing variants of the downscaled image cannot recover detail
+        # that was already discarded by the downscale, so original_full_res
+        # must be tried before any preprocessing variant. It is added first so
+        # that within the tight _MAX_TESSERACT_CALLS budget (typically 3 calls
+        # remaining after the primary pass), full-resolution OCR gets a chance
+        # before calls are exhausted on variants of the downscaled image.
         escalation_variants = []
+        if original_image.size != pil_image.size:
+            escalation_variants.append(("original_full_res", original_image))
+        # Then preprocessing variants recommended by quality assessment.
         for variant in recommended_variants:
             if variant == "primary":
                 continue
             escalation_variants.append((variant, preprocess_image(pil_image, variant)))
+        # Finally deskew as best-effort rotation correction.
         if ("deskew", preprocess_image(pil_image, "deskew")) not in escalation_variants:
             escalation_variants.append(("deskew", preprocess_image(pil_image, "deskew")))
-        # Add original (full-resolution) image as an escalation variant when it
-        # differs from the downscaled image. Real packaged-food photos often
-        # have small/dense text (nutrition tables, ingredients) that is lost
-        # when downscaled to _OCR_MAX_IMAGE_DIMENSION for the primary pass.
-        if original_image.size != pil_image.size:
-            escalation_variants.append(("original_full_res", original_image))
 
         # 2. Primary pass — single variant, single PSM, single Tesseract call.
         # Respect the pipeline time budget so the future completes before the
